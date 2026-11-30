@@ -17,16 +17,27 @@ public sealed partial class HostApi
     private int? _equipmentSlot;
     private int? _shopInitialHp;
     private MatchState? _countedShop;
+    private int? _countedRound;
+    private RestReading? _openingShopFrame, _pendingShopFrame;
+    private bool _roundActionsComplete;
+    private (int Round, int Hp)? _adviceHp;
     private int _shopActions, _shopBuys, _shopRefreshes;
     private readonly Dictionary<int, (int? Loss, int? Leaks)> _shopHistory = [];
     private bool AdviceMode => Settings.ShopAdvice && Match.Mode?.Id is string id
         && id.StartsWith("mode_single_", StringComparison.Ordinal) && int.TryParse(id.AsSpan(12), out int n) && n is >= 1 and <= 20;
 
     // 清除也是带版本的消息，订阅端能忽略排队中的旧建议。
-    internal void LeaveAdviceShop()
+    internal void LeaveAdviceShop(bool interrupted = true)
     {
         lock (_fieldGate)
         {
+            if (interrupted)
+            {
+                _countedShop = null;
+                _equipmentSlot = null;
+                _openingShopFrame = _pendingShopFrame = null;
+                _roundActionsComplete = false;
+            }
             _priorAdviceRest = null;
             _shopEconomyStable = false;
             ClearShopAdvice();
@@ -45,44 +56,99 @@ public sealed partial class HostApi
 
     private void ResetShopHistory()
     {
-        _countedShop = null; _shopInitialHp = null; _shopHistory.Clear();
+        _countedRound = _shopInitialHp = null;
+        _matchHp = null;
+        _battleRound = null;
+        _adviceHp = null;
+        _priorAdviceMode = null;
+        _shopHistory.Clear();
         LeaveAdviceShop();
     }
 
-    private ShopContext ShopInputs(MatchState state)
+    private static bool SameShopFrame(RestReading a, RestReading b) =>
+        a.Economy.Round == b.Economy.Round && a.Economy.Money == b.Economy.Money && a.Economy.Level == b.Economy.Level
+        && a.Economy.UpgradeCost == b.Economy.UpgradeCost && a.Economy.RefreshCost == b.Economy.RefreshCost
+        && a.Economy.Frozen == b.Economy.Frozen && a.Cards.SequenceEqual(b.Cards) && a.Empty.SequenceEqual(b.Empty);
+
+    internal void RecordAdviceHp(int round, int hp)
+    {
+        if (round == 1 && hp > 0) _shopInitialHp ??= hp;
+        if (_adviceHp is { } previous && round == previous.Round + 1)
+            _shopHistory[previous.Round] = (Math.Max(0, previous.Hp - hp), _shopHistory.GetValueOrDefault(previous.Round).Leaks);
+        _adviceHp = (round, hp);
+    }
+
+    private void CountShop(MatchState state)
     {
         int round = state.Round.Value!.Value;
-        if (round == 1 && state.Hp.Value > 0) _shopInitialHp ??= state.Hp.Value;
-        if (_lastRound is { } last)
-            _shopHistory[last.Round] = (last.HpChange is int delta ? Math.Max(0, -delta) : null, last.Leaks);
-        if (_countedShop?.Round.Value != round)
+        if (_countedRound != round)
         {
+            _countedShop = null;
+            _countedRound = round;
             _equipmentSlot = null;
             _shopBuys = _shopActions = _shopRefreshes = 0;
+            // 切自上一战，首个完整货架经复读且未售出过商品。中途打开助手不能确证起点。
+            int first = Array.FindIndex(state.Shop, c => c.Kind.Value == "equipment");
+            _roundActionsComplete = _openingShopFrame != null && first >= 0
+                && state.Shop.Skip(first).All(c => c.Bought.Value == false) && Holdings(state) != null;
         }
-        else
+        _openingShopFrame = _pendingShopFrame = null;
+        if (_countedShop is { } prev)
         {
-            var prev = _countedShop;
-            int bought = prev.Shop.Zip(state.Shop).Count(p => p.First.Bought.Value == false && p.Second.Bought.Value == true);
-            bool upgraded = state.Level.Value > prev.Level.Value;
-            bool refreshed = !upgraded && prev.Shop.Zip(state.Shop).Any(p => p.Second.Bought.Value == false
-                && (p.First.Bought.Value == true || p.First.Card.Value?.Id.Value != p.Second.Card.Value?.Id.Value));
-            if (!refreshed && !upgraded) { _shopBuys += bought; _shopActions += bought; }
+            var pairs = prev.Shop.Zip(state.Shop).ToArray();
+            var purchases = pairs.Where(p => p.First.Bought.Value == false && p.Second.Bought.Value == true).ToArray();
+            int upgrades = Math.Max(0, (state.Level.Value - prev.Level.Value) ?? 0);
+            bool refreshed = upgrades == 0 && pairs.Any(p => p.Second.Bought.Value == false
+                && p.Second.Card.Value?.Id.Value is string current && (p.First.Bought.Value == true
+                    || p.First.Card.Value?.Id.Value is string prior && prior != current));
+            int bought = refreshed ? 0 : purchases.Length;
+            _shopBuys += bought; _shopActions += bought + upgrades;
             if (refreshed) { _shopRefreshes++; _shopActions++; _equipmentSlot = null; }
-            if (upgraded) _shopActions++;
             if (prev.Frozen.Value == false && state.Frozen.Value == true) _shopActions++;
+            int? spent = prev.Money.Value - state.Money.Value;
+            int? expected = (refreshed ? prev.RefreshCost.Value : 0) + (upgrades > 0 ? prev.UpgradeCost.Value : 0);
+            foreach (var p in purchases) expected += p.First.Price.Value;
+            var before = Holdings(prev);
+            var after = Holdings(state);
+            bool sold = bought == 0 && !refreshed && upgrades == 0 && spent < 0 && before != null && after != null
+                && before.Count == after.Count + 1 && after.All(before.Remove);
+            if (sold) _shopActions++;
+            // 合成、奖励、跨帧复合动作可能改变库存或费用。保留可证明的计数，撤销完整标记。
+            else
+            {
+                foreach (var p in purchases.Where(p => p.First.Kind.Value == "operator"))
+                    before?.Add((p.First.Card.Value?.Id.Value, false));
+                if (before == null || after == null || before.Count != after.Count || !after.All(before.Remove)
+                    || !expected.HasValue || spent != expected || upgrades > 1 || refreshed && purchases.Length > 0)
+                    _roundActionsComplete = false;
+            }
         }
         _countedShop = state;
         int equipmentSlot = Array.FindIndex(state.Shop, c => c.Kind.Value == "equipment");
         if (equipmentSlot >= 0) _equipmentSlot = equipmentSlot;
+    }
+
+    private static List<(string?, bool?)>? Holdings(MatchState state)
+    {
+        if (state.Units.Value is not { } units || units.Any(u => u.Operator.Value?.Id.Value == null || u.Elite.Value == null)) return null;
+        return units.Select(u => (u.Operator.Value!.Id.Value, u.Elite.Value)).ToList();
+    }
+
+    internal ShopContext ShopInputs(MatchState state)
+    {
+        int round = state.Round.Value!.Value;
+        CountShop(state);
         // 只接受正在追踪的阵容。多个核心目标没有主次标注时，不按数组顺序替玩家决定。
-        var goals = _trackingStage?.Goals.Select(g => g.Id).Distinct().ToArray() ?? [];
+        var goals = _trackingStage is { GoalsInferred: false } stage
+            ? stage.Goals.Where(g => g.Level > 0).Select(g => g.Id).Distinct().ToArray() : [];
         var core = goals.Where(id => _covenants.Any(c => c.BondType == "SEASON" && _ids[c.Name] == id)).ToArray();
-        var secondary = goals.Except(core).ToArray();
+        var secondary = goals.Where(id => _covenants.Any(c => c.BondType != "SEASON" && _ids[c.Name] == id)
+            && !Match.Covenants.Any(c => c.Id == id && c.Incomplete)).ToArray();
         int? cap = state.Units.Value?.Count(u => u.Zone.Value == "board") + _matchRest?.Economy.RemainingDeploy;
         var history = Enumerable.Range(1, 3).Select(k => _shopHistory.GetValueOrDefault(round - k)).ToArray();
         return new(_shopInitialHp, core.Length == 1 ? core[0] : null, secondary.Length == 1 ? secondary[0] : null,
-            _shopActions, _shopBuys, _shopRefreshes, cap, history.Select(h => h.Loss).ToArray(), history.Select(h => h.Leaks).ToArray(), _equipmentSlot);
+            _shopActions, _shopBuys, _shopRefreshes, cap, history.Select(h => h.Loss).ToArray(), history.Select(h => h.Leaks).ToArray(),
+            _equipmentSlot, _roundActionsComplete);
     }
 
     internal Task UpdateShopAdviceAsync()

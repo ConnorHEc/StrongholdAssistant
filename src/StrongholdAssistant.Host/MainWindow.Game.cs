@@ -15,6 +15,7 @@ public partial class MainWindow
 {
     private readonly WindowTrackerService _tracker;
     private readonly ScreenCaptureService _capture = new();
+    private readonly CaptureWindowCloak _captureCloak = new();
     internal object ReadDiagnosticCapture() => new
     {
         method = _capture.Connection.WindowCapture.Method,
@@ -372,42 +373,29 @@ public partial class MainWindow
         if (_closing) return null;
         var windowFrame = await Task.Run(() => _capture.CaptureWindowScreen());
         if (windowFrame is not null) return windowFrame;
-        var before = await Dispatcher.InvokeAsync(() =>
+        return await Dispatcher.InvokeAsync(CaptureInformationBitBltAsync).Task.Unwrap();
+    }
+
+    private async Task<byte[]?> CaptureInformationBitBltAsync()
+    {
+        var game = _tracker.CurrentGameWindowHandle;
+        var sidebar = new WindowInteropHelper(this).Handle;
+        var foreground = User32.GetForegroundWindow();
+        if (_closing || game == IntPtr.Zero || User32.IsIconic(game)
+            || foreground != game && foreground != sidebar) return null;
+        var client = User32.GetClientRectScreen(game);
+        if (client is null) return null;
+
+        Task<byte[]?> Capture() => Task.Run(() => _capture.CaptureBitBltScreen(sidebar));
+        if (!IsVisible || !WindowGeometry.ShouldHideForCapture(User32.ReadWindowRect(sidebar), client.Value, _collapsed))
+            return await Capture();
+
+        return await _captureCloak.CaptureAsync(sidebar, async () =>
         {
-            var game = _tracker.CurrentGameWindowHandle;
-            var foreground = User32.GetForegroundWindow();
-            if (_closing || game == IntPtr.Zero || User32.IsIconic(game)
-                || foreground != game && foreground != new WindowInteropHelper(this).Handle)
-                return (Allowed: false, Hidden: false, Sidebar: IntPtr.Zero);
-            var sidebar = new WindowInteropHelper(this).Handle;
-            var client = User32.GetClientRectScreen(game);
-            if (client is null) return (Allowed: false, Hidden: false, Sidebar: sidebar);
-            bool hide = IsVisible && WindowGeometry.ShouldHideForCapture(
-                User32.ReadWindowRect(sidebar), client.Value, _collapsed);
-            if (hide)
-            {
-                Hide();
-                User32.SetForegroundWindow(game);
-            }
-            return (Allowed: true, Hidden: hide, Sidebar: sidebar);
+            User32.SetForegroundWindow(game);
+            await Task.Delay(150);
+            return await Capture();
         });
-        if (!before.Allowed) return null;
-        try
-        {
-            if (before.Hidden) await Task.Delay(150);
-            return await Task.Run(() => _capture.CaptureBitBltScreen(before.Sidebar));
-        }
-        finally
-        {
-            await Dispatcher.InvokeAsync(() =>
-            {
-                if (!before.Hidden || _closing || _hiddenByMinimize) return;
-                var activated = ShowActivated;
-                ShowActivated = false;
-                Show();
-                ShowActivated = activated;
-            });
-        }
     }
 
     private void UpdateGame(RECT game)

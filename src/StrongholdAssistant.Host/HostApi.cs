@@ -51,7 +51,7 @@ public sealed partial class HostApi
         Catalog = catalog;
         _equipmentNames = catalog.GetProperty("equipment").EnumerateArray()
             .Select(e => e.GetProperty("name").GetString()!).ToHashSet();
-        Match = new("none", null, covenants.Select(c => new CovenantState(ids[c.Name], false)).ToArray(), [], null, []);
+        Match = new("none", null, covenants.Select(c => new CovenantState(ids[c.Name], false) { SelectionSource = null }).ToArray(), [], null, []);
         LoadHistory();
         LoadIncomeTable();
     }
@@ -89,8 +89,14 @@ public sealed partial class HostApi
         using var enemies = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(dataDirectory, "enemy_types.json")));
         using var enemyDetails = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(dataDirectory, "enemies.json")));
         using var bounties = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(dataDirectory, "bounties.json")));
+        using var maps = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(dataDirectory, "garrison_maps.json")));
+        var boardRoutes = new BoardRouteStore(dataDirectory);
         var catalog = JsonSerializer.SerializeToElement(new
         {
+            maps = maps.RootElement.GetProperty("maps").EnumerateArray().Select(m => new
+            {
+                id = m.GetProperty("id").GetString(), name = m.GetProperty("name").GetString()
+            }).OrderBy(m => m.id, StringComparer.Ordinal),
             enemies = enemyDetails.RootElement,
             bounties = bounties.RootElement,
             incomeSources = BuildIncomeSources(equipment, operators),
@@ -117,6 +123,7 @@ public sealed partial class HostApi
             bosses = bosses.RootElement.GetProperty("bosses").EnumerateArray().Select(b => new
             {
                 id = b.GetProperty("enemyId").GetString(), name = b.GetProperty("name").GetString(),
+                routeRounds = boardRoutes.BossRounds(b.GetProperty("enemyId").GetString()!),
                 abilities = b.GetProperty("abilityList").EnumerateArray().Select(a => Clean(a.GetString()!))
             }),
             enemyTypes = enemies.RootElement.GetProperty("types").EnumerateObject().Select(e => new
@@ -147,7 +154,7 @@ public sealed partial class HostApi
         api.SettingsStore = new HostSettingsStore(Path.Combine(userDirectory, "settings.json"));
         api.Settings = api.SettingsStore.LoadSettings();
         api.InitializeCollections(dataDirectory);
-        api._boardRouteStore = new BoardRouteStore(dataDirectory);
+        api._boardRouteStore = boardRoutes;
         api.Changed += (name, _) => { if (name is "field" or "match") api.PublishBoardView(); };
         api.Changed += (name, _) => { if (name == "match") api.RefreshBoardRoutes(); };
         api.BoardRoutesEnabled = api.Settings.Routes.Enabled;
@@ -172,7 +179,9 @@ public sealed partial class HostApi
     public MatchInfo SetCovenantIncomplete(string id, bool incomplete)
     {
         _ = CovenantName(id);
-        Match = Match with { Covenants = Match.Covenants.Select(c => c.Id == id ? c with { Incomplete = incomplete } : c).ToArray() };
+        var selected = new CovenantState(id, incomplete) { SelectionSource = "confirmed" };
+        Match = Match with { Covenants = Match.Covenants.Any(c => c.Id == id)
+            ? Match.Covenants.Select(c => c.Id == id ? selected : c).ToArray() : [.. Match.Covenants, selected] };
         RecomputeBans();
         ScheduleStrategyAdvice();
         return Match;
@@ -228,7 +237,7 @@ public sealed partial class HostApi
 
     private LineupDto ToDto(Lineup lineup) => new(lineup.Id, lineup.Name,
         lineup.Slots.Select(ToMember).ToArray(), lineup.Source, lineup.Note, lineup.UpdatedAt)
-        { Goals = lineup.Goals ?? InferGoals(lineup), Equipment = lineup.Equipment, StrategyId = lineup.StrategyId,
+        { Goals = lineup.Goals ?? InferGoals(lineup), GoalsInferred = lineup.Goals is null, Equipment = lineup.Equipment, StrategyId = lineup.StrategyId,
             Groups = ToGroups(lineup.Groups), Upgrades = lineup.Upgrades,
             Description = lineup.Description, Stages = lineup.Stages?.Select(s => new LineupStageDto(
                 s.Name, s.FromRound, s.ToRound, s.Goals, s.Members.Select(ToMember).ToArray(), s.Equipment)
@@ -426,7 +435,7 @@ public sealed partial class HostApi
             _manualBans.Clear();
             _avatarBans.Clear();
             _banGroups.Clear();
-            Match = new("none", null, _covenants.Select(c => new CovenantState(_ids[c.Name], false)).ToArray(), [], null, [])
+            Match = new("none", null, _covenants.Select(c => new CovenantState(_ids[c.Name], false) { SelectionSource = null }).ToArray(), [], null, [])
                 { Solo = solo, AwaitingDetail = solo };
             ResetStrategyAdvice();
             RecomputeTracking();
@@ -521,6 +530,7 @@ public sealed partial class HostApi
             case "recognizeField": return await RecognizeFieldAsync();
             case "placement": return Placement;
             case "board": return Board();
+            case "bossBoard": return BossBoard(Read<BossBoardQuery>(0));
             case "setFieldOperator": return SetFieldOperator(Read<FieldCell>(0), Read<string?>(1));
             case "addIncome": return AddIncome(Read<string>(0), Read<bool>(1));
             case "removeIncome": return RemoveIncome(Read<string>(0));

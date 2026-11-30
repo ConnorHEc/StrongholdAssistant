@@ -62,6 +62,7 @@ export const bridgeApi: Api = {
   exportCollection: call('exportCollection'),
   clearCollections: call('clearCollections'),
   board: call('board'),
+  bossBoard: call('bossBoard'),
   placement: call('placement'),
   rescan: call('rescan'),
   setMatchStrategy: call('setMatchStrategy'),

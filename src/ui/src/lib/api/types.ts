@@ -90,6 +90,17 @@ export interface Boss {
   hidingCore: boolean
   /** 各模式的血量（v0.5.0），按游戏里模式的顺序：极速模拟、规程等级 1–20、标准 / 险境 / 绝境 / 终极模拟 */
   hp: BossHp[]
+  /**
+   * 图鉴首领路线（SA-17）：这个首领在哪几个首领回合出现，升序，如 [14] 或 [14, 15]（第 15 回合只在部分难度出现）。
+   * 来自 garrison_routes.json 的 battles（不含极速模拟和新手训练），按 bossIds 对上 Boss.id；没有关卡数据为 []
+   */
+  routeRounds: number[]
+}
+
+/** 卫戍协议的一张地图（SA-17）：图鉴首领路线按地图切换。来自 data/garrison_maps.json，按 id 排序 */
+export interface GarrisonMap {
+  id: string // 'm01'
+  name: string // 「沙漠（中央木箱）」
 }
 
 /** 首领在一个模式下的血量 */
@@ -176,6 +187,8 @@ export interface Catalog {
    * 数组下标 = 回合 − 1。超出表的回合用最后一项。没有数据的模式不在里面，界面只显示基础属性
    */
   enemyBuffs: Record<string, EnemyBuff[]>
+  /** 首领回合会用到的地图（SA-17），按 id 排序；图鉴首领详情里的「路线」按它列出地图 */
+  maps: GarrisonMap[]
 }
 
 /**
@@ -1600,6 +1613,14 @@ export interface Api {
   clearCollections(): Promise<void>
   /** 小棋盘的地图和本回合路线（任务 169）；还没认出地图为 null */
   board(): Promise<BoardView | null>
+  /**
+   * 图鉴首领路线（SA-17）：某个首领在某张地图、单人或联机、第几回合的首领棋盘，不看本局。
+   * 关卡按 garrison_routes.json 的 battles 找：该回合 bossId 对上 Boss.id 的那一关（单人取 mode_single_*、联机取 mode_multi_*，
+   * 不含极速模拟；不同难度同一回合同一首领是同一关，取哪个都一样）。返回的 BoardView：mapId、round、bossRound = true、solo 照传入的；
+   * walkable、cells、bossWalkable 取这张图的；routes、bossSpots 原样取这一关的全部（首领和小怪都给，不按 Settings.routes.side / fly 过滤）；
+   * side 为 null。找不到这张图或这一关返回 null
+   */
+  bossBoard(query: { bossId: string; mapId: string; solo: boolean; round: number }): Promise<BoardView | null>
   /** 站位推荐（任务 169 只定接口，还没接）：现在总是 null */
   placement(): Promise<PlacementPlan | null>
   /** 立即识别当前画面的开局信息页；失败时以错误返回，错误文字直接给用户看 */

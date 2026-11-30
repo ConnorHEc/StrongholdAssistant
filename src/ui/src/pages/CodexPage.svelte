@@ -154,7 +154,7 @@
     <!-- 仿游戏「策略报告」：上面详情（默认本局策略），下面按泛用型 / 盟约型分组排头像 -->
     <div class="strats" style:--sticky-top="{topH}px"><StrategyGrid {q} current={app.match.strategyId} /></div>
   {:else if kind === 'boss'}
-    <p class="bnote">血量为{app.match.mode?.name ?? '规程等级1'}{app.match.mode ? '（本局）' : ''}；点开看各模式血量。地图和敌人路线之后在网站上看。</p>
+    <p class="bnote">血量为{app.match.mode?.name ?? '规程等级1'}{app.match.mode ? '（本局）' : ''}；点开看各模式血量和每张地图的路线。</p>
     <div class="blist">
       {#each bosses as b (b.id)}
         {@const h = hpAt(b)}

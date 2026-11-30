@@ -37,7 +37,7 @@ public sealed partial class HostApi
     private int? _battleRound;
     private TaskCompletionSource _turnChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private void SetPhase(string phase, int? round = null, object? options = null, CollectedResult? result = null)
+    private void SetPhase(string phase, int? round = null, object? options = null, CollectedResult? result = null, bool shopTransition = false)
     {
         lock (_fieldGate)
         {
@@ -45,8 +45,12 @@ public sealed partial class HostApi
             if (phase != "unknown" && phase != "rest") _turnShop.Reset();
             if (phase == "battle") _battleRound = round;
             if (_turnId != null && phase is "adapt" or "over" && (_battleRound ?? _matchHp?.Round) is int completed)
+            {
                 _lastRound = new(completed, null, result?.RoundLeaks ?? (_lastRound?.Round == completed ? _lastRound.Leaks : null),
                     result?.Cleared ?? (_lastRound?.Round == completed ? _lastRound.Cleared : null));
+                if (result?.RoundLeaks is int leaks)
+                    _shopHistory[completed] = (_shopHistory.GetValueOrDefault(completed).Loss, leaks);
+            }
             if (phase == "rest") _battleRound = null;
             var priorResult = _decision?.Phase == "over" ? _settlement : null;
             bool decision = phase is not ("unknown" or "battle");
@@ -65,7 +69,7 @@ public sealed partial class HostApi
                 ReachedRound = result.ReachedRound ?? priorResult?.ReachedRound
             };
             _phase = phase;
-            if (phase != "rest") LeaveAdviceShop();
+            if (phase != "rest") LeaveAdviceShop(!shopTransition);
             _options = options;
         }
     }
@@ -116,6 +120,9 @@ public sealed partial class HostApi
         {
             // 截图可能早于刚结束的动作，不能用迟到的旧帧恢复已购卡或原格。
             if (at < _actionsAppliedAt) return;
+            if (_priorAdviceMode != null && _priorAdviceMode != Match.Mode?.Id
+                || rest?.Economy.Round < _countedRound || rest?.Economy.Round < _adviceHp?.Round)
+                ResetShopHistory();
             _coveredHud = null;
             _matchRest = rest;
             if (rest?.Economy.Round is not int round)
@@ -130,11 +137,19 @@ public sealed partial class HostApi
             stable = visible && stabilized.Count == cards.Length && rest.Economy.Money != null
                 && previous?.Economy.Round == round && previous.Economy.Money == rest.Economy.Money
                 && previous.Cards.SequenceEqual(cards) && cards.Length + rest.Empty.Length == 6;
-            if (!stable) SetPhase("unknown");
-            _shopEconomyStable = stable && _priorAdviceMode == Match.Mode?.Id && previous != null && ReferenceEquals(_priorAdviceRest, previous) && previous.Economy.Level == rest.Economy.Level
-                && previous.Economy.UpgradeCost == rest.Economy.UpgradeCost && previous.Economy.Frozen == rest.Economy.Frozen
-                && previous.Economy.RefreshCost == rest.Economy.RefreshCost && previous.Empty.SequenceEqual(rest.Empty);
+            bool completeFrame = visible && rest.Cards.Length + rest.Empty.Length == 6 && rest.Economy.Money.HasValue
+                && rest.Economy.Level.HasValue && rest.Economy.Frozen.HasValue && rest.Economy.RefreshCost.HasValue;
+            if (completeFrame && AdviceMode && _phase == "battle" && _battleRound == round - 1)
+                _openingShopFrame = rest;
+            if (_openingShopFrame != null && !SameShopFrame(_openingShopFrame, rest)) _openingShopFrame = null;
+            if (!stable) SetPhase("unknown", shopTransition: completeFrame);
+            else if (!completeFrame) LeaveAdviceShop();
+            if (completeFrame && _pendingShopFrame != null && !SameShopFrame(_pendingShopFrame, rest))
+                _roundActionsComplete = false;
+            _shopEconomyStable = completeFrame && stable && _priorAdviceMode == Match.Mode?.Id && previous != null
+                && ReferenceEquals(_priorAdviceRest, previous) && SameShopFrame(previous, rest);
             if (!_shopEconomyStable) ClearShopAdvice();
+            if (completeFrame && !_shopEconomyStable) _pendingShopFrame = rest;
             _priorAdviceRest = rest;
             _priorAdviceMode = Match.Mode?.Id;
             _previousShop = rest;
@@ -153,7 +168,11 @@ public sealed partial class HostApi
             if (!ReferenceEquals(rest, _matchRest)) return;
             if (_matchHp?.Round != current)
                 _lastRound = _turnId != null && _matchHp is { } old ? new(current - 1, current == old.Round + 1 ? hp - old.Hp : null, null, null) : null;
-            if (hp.HasValue) _matchHp = (current, hp);
+            if (hp.HasValue)
+            {
+                _matchHp = (current, hp);
+                RecordAdviceHp(current, hp.Value);
+            }
             if (stable) SetPhase("rest", current);
         }
     }

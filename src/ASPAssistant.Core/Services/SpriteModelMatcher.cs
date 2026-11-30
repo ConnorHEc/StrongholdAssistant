@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using OpenCvSharp;
 using OpenCvSharp.Dnn;
@@ -10,7 +11,8 @@ public sealed class SpriteModelMatcher : IDisposable
     public const double ModelWeight = .1;
     // 两局跨局预测分别校准为 .033005 / .096211，取较高值向上取整。
     public const double AutoFillGap = .09622;
-    private readonly ThreadLocal<Net> _nets;
+    private readonly ConcurrentStack<Net> _available = new();
+    private readonly byte[] _model;
     private readonly double _modelWeight;
     private readonly Dictionary<string, int> _indices;
 
@@ -20,14 +22,15 @@ public sealed class SpriteModelMatcher : IDisposable
         _indices = JsonSerializer.Deserialize<string[]>(File.ReadAllText(classesPath))!
             .Select((name, index) => (name, index)).ToDictionary(p => p.name, p => p.index);
         // 读成字节再交给 OpenCV：按路径加载时用 ANSI 编码传路径，装在中文目录、系统又不是中文区域时会崩（v1.1.1 玩家日志）
-        var model = File.ReadAllBytes(modelPath);
-        _nets = new(() =>
-        {
-            var net = CvDnn.ReadNetFromOnnx(model) ?? throw new InvalidDataException("小人模型无法加载。");
-            net.SetPreferableBackend(Backend.OPENCV);
-            net.SetPreferableTarget(Target.CPU);
-            return net;
-        }, true);
+        _model = File.ReadAllBytes(modelPath);
+    }
+
+    private Net CreateNet()
+    {
+        var net = CvDnn.ReadNetFromOnnx(_model) ?? throw new InvalidDataException("小人模型无法加载。");
+        net.SetPreferableBackend(Backend.OPENCV);
+        net.SetPreferableTarget(Target.CPU);
+        return net;
     }
 
     public float[] Predict(Mat crop)
@@ -36,11 +39,16 @@ public sealed class SpriteModelMatcher : IDisposable
         if (crop.Empty() || crop.Width != 180 || crop.Height != 204 || crop.Type() != MatType.CV_8UC3)
             throw new ArgumentException("小人模型输入必须为 180×204 BGR 图块。", nameof(crop));
         using var blob = CvDnn.BlobFromImage(crop, 1d / 255, new Size(160, 192), swapRB: true, crop: false);
-        var net = _nets.Value!;
-        net.SetInput(blob);
-        using var prediction = net.Forward();
-        prediction.GetArray(out float[] values);
-        return values;
+        // 一次推理独占一个 Net；归还后任意工作线程都可复用。
+        if (!_available.TryPop(out var net)) net = CreateNet();
+        try
+        {
+            net.SetInput(blob);
+            using var prediction = net.Forward();
+            prediction.GetArray(out float[] values);
+            return values;
+        }
+        finally { _available.Push(net); }
     }
 
     internal IEnumerable<SpriteCandidate> LikelyOperators(Mat crop)
@@ -106,5 +114,8 @@ public sealed class SpriteModelMatcher : IDisposable
         return weights.Select(w => w / sum).ToArray();
     }
 
-    public void Dispose() { foreach (var net in _nets.Values) net.Dispose(); _nets.Dispose(); }
+    public void Dispose()
+    {
+        while (_available.TryPop(out var net)) net.Dispose();
+    }
 }

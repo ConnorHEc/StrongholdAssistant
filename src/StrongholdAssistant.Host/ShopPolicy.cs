@@ -12,11 +12,11 @@ internal sealed record ShopAdvice(long StateRevision, string ModelId, string Sta
 
 internal sealed record ShopContext(int? InitialHp, string? Main, string? Second,
     int Actions = 0, int Buys = 0, int Refreshes = 0, int? DeployCap = null, int?[]? Losses = null, int?[]? Leaks = null,
-    int? EquipmentSlot = null);
+    int? EquipmentSlot = null, bool RoundActionsComplete = false);
 
 internal sealed class ShopObservation
 {
-    public HashSet<string> Missing { get; } = ["hand", "offer", "pendingFunds", "command", "preview", "roundActionHistory", "disabledCovenants"];
+    public HashSet<string> Missing { get; } = ["hand", "offer", "pendingFunds", "command"];
     public List<ShopAction> Actions { get; } = [];
     public List<NamedOnnxValue> Inputs { get; } = [];
     public bool Available { get; set; } = true;
@@ -41,9 +41,13 @@ internal sealed class ShopEncoder
     private readonly Spec _spec;
     private readonly Dictionary<string, int> _ops;
     private readonly Dictionary<string, int> _items;
+    private sealed record PreviewCatalog(Dictionary<string, string> Aliases, Dictionary<string, int[]> Modes,
+        Dictionary<string, int>[] Tables, float[][] Waves);
+    private readonly PreviewCatalog _previews;
     public ShopEncoder(string directory)
     {
         _spec = JsonSerializer.Deserialize<Spec>(File.ReadAllText(Path.Combine(directory, "catalog.json")), HostApi.JsonOptions)!;
+        _previews = JsonSerializer.Deserialize<PreviewCatalog>(File.ReadAllText(Path.Combine(directory, "preview.json")), HostApi.JsonOptions)!;
         _ops = _spec.Operators.Select((o, i) => (o, i)).Where(x => x.o.CharId != null).ToDictionary(x => x.o.CharId!, x => x.i);
         _items = _spec.Items.Select((o, i) => (o, i)).ToDictionary(x => x.o.GetProperty("id").GetString()!, x => x.i);
     }
@@ -81,6 +85,7 @@ internal sealed class ShopEncoder
         g[5] = (ctx.DeployCap ?? 8) - 8; g[6] = units.Length / 18f;
         if (ctx.DeployCap == null) o.Missing.Add("deployCap");
         g[8] = ctx.Actions / 20f; g[9] = ctx.Buys / 5f; g[10] = ctx.Refreshes / 5f;
+        if (!ctx.RoundActionsComplete) o.Missing.Add("roundActionHistory");
         g[11] = s.RefreshCost.Value == 0 ? 1f / 3 : 0; g[12] = board / 8f;
         if (s.RefreshCost.Value == 0) o.Missing.Add("freeRefreshCount");
         g[16] = s.Frozen.Value == true ? 1 : 0;
@@ -103,7 +108,15 @@ internal sealed class ShopEncoder
             }
         }
         o.Tensor("offer", -1L, 1, 3); o.Tensor("hand", -1L, 1, 5);
-        o.Tensor("hand_adv", 0f, 1, 5); o.Tensor("preview", 0f, 1, 12);
+        o.Tensor("hand_adv", 0f, 1, 5);
+        var preview = o.Tensor("preview", 0f, 1, 12);
+        var enemies = s.Enemies.Value?.Select(e => e.Id.Value is string id ? _previews.Aliases.GetValueOrDefault(id, id) : null)
+            .Distinct().Order(StringComparer.Ordinal).ToArray();
+        var rounds = _previews.Modes[s.ModeId.Value!];
+        if (round is > 0 && round <= rounds.Length && enemies is { Length: > 0 } && !enemies.Contains(null)
+            && _previews.Tables[rounds[round.Value - 1]].TryGetValue(string.Join("|", enemies), out int wave))
+            _previews.Waves[wave].CopyTo(preview, 0);
+        else o.Missing.Add("preview");
         o.Tensor("level", 0f, 1, 1)[0] = int.Parse(s.ModeId.Value![12..]) / 20f;
         var run = o.Tensor("run", 0f, 1, _spec.EnemyTypes.Length + _spec.BossKeys.Length + _spec.Maps.Length + 10);
         int offset = 0;
@@ -131,6 +144,12 @@ internal sealed class ShopEncoder
         var main = Array.FindIndex(_spec.Covenants, c => c.ProductId == ctx.Main);
         var second = Array.FindIndex(_spec.Covenants, c => c.ProductId == ctx.Second);
         if (main < 0) Block("targetCovenant");
+        var selections = (s.Covenants.Value ?? []).Where(c => c.Id.Value != null && c.Incomplete.Value.HasValue)
+            .ToDictionary(c => c.Id.Value!, c => c.Incomplete.Value!.Value);
+        bool Disabled(Bond b) => mode.Disabled.Contains(b.Id) || selections.GetValueOrDefault(b.ProductId);
+        if (_spec.Covenants.Any(b => !mode.Disabled.Contains(b.Id) && !selections.ContainsKey(b.ProductId)))
+            o.Missing.Add("disabledCovenants");
+        if (main < 0 || second == main || second >= 0 && Disabled(_spec.Covenants[second])) second = -1;
         if (second < 0) o.Missing.Add("secondaryCovenant");
         if (s.StrategyId.Value is not (null or "band_amiya" or "band_takecare" or "band_bonus"))
             o.Missing.Add("strategyOutsideTrainingPool");
@@ -144,8 +163,9 @@ internal sealed class ShopEncoder
             if (read?.Count.Value == null) o.Missing.Add("covenantCounts");
             int layers = read?.Layers.Value ?? 0;
             if (read?.Layers.Value == null) o.Missing.Add("covenantLayers");
-            bool disabled = mode.Disabled.Contains(bond.Id);
-            int tier = read?.Level.Value ?? (disabled ? 0 : bond.Thresholds.Count(t => t <= count));
+            bool disabled = Disabled(bond);
+            // 本局抽到残缺会影响棋池；现有干员仍可激活。只有模式固定停用才排除人数推算。
+            int tier = read?.Level.Value ?? (mode.Disabled.Contains(bond.Id) ? 0 : bond.Thresholds.Count(t => t <= count));
             if (read?.Level.Value == null) o.Missing.Add("covenantTiers");
             cov[c * 5] = Math.Min(3, count / (float)bond.Thresholds[0]); cov[c * 5 + 1] = layers / 100f;
             cov[c * 5 + 2] = tier > 0 ? 1 : 0; cov[c * 5 + 3] = tier / (float)bond.Thresholds.Length; cov[c * 5 + 4] = disabled ? 1 : 0;

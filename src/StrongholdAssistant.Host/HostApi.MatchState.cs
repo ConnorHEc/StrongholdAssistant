@@ -105,14 +105,14 @@ public sealed partial class HostApi
         }
         var kinds = Catalog.GetProperty("covenants").EnumerateArray().ToDictionary(
             c => c.GetProperty("id").GetString()!, c => c.GetProperty("kind").GetString());
-        var selection = match.Source == "none" ? [] : match.Covenants;
+        var selection = match.Source == "none" ? [] : match.Covenants.Where(c => c.SelectionSource != null).ToArray();
         var bar = match.CovenantBar.Where(c => c.Round == round && round.HasValue).ToDictionary(c => c.Id);
         var covenants = selection.Select(c => c.Id).Union(bar.Keys).Select(id =>
         {
             var ban = selection.FirstOrDefault(c => c.Id == id);
             var reading = bar.GetValueOrDefault(id);
             return new MatchCovenant { Id = TextFact(id), Kind = TextFact(kinds.GetValueOrDefault(id), "inferred"),
-                Incomplete = BoolFact(ban?.Incomplete, match.Source == "manual" ? "inferred" : "read"),
+                Incomplete = BoolFact(ban?.Incomplete, ban?.SelectionSource ?? "read"),
                 Level = NumberFact(reading?.Level), Layers = NumberFact(reading?.Layers) };
         }).ToArray();
         return new() { GameDataVersion = TextFact(_gameDataVersion, "inferred"), ModeId = TextFact(match.Mode?.Id),

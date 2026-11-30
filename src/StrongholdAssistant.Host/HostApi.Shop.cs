@@ -71,7 +71,7 @@ public sealed partial class HostApi
         var theme = Theme(settings.GameTheme);
         SettingsStore.SaveSettings(settings);
         lock (_fieldGate) Settings = settings;
-        if (!settings.ShopAdvice) ClearShopAdvice();
+        if (!settings.ShopAdvice) LeaveAdviceShop();
         if (!settings.Control.Enabled) StopControl("disabled");
         ConfigureLocalApi();
         ConfigureCollectionEnabled();
@@ -157,7 +157,8 @@ public sealed partial class HostApi
         var laterKeys = all.Skip(index + 1).SelectMany(s => s.Members)
             .Where(m => m.Key == true && have.Add(m.Name))
             .Select(m => new LineupMember(m.Name, m.Transform, true));
-        return lineup with { Goals = current.Goals, Members = [.. current.Members, .. laterKeys],
+        return lineup with { Goals = current.Goals, GoalsInferred = index == stages.Length && lineup.GoalsInferred,
+            Members = [.. current.Members, .. laterKeys],
             Equipment = current.Equipment, Groups = current.Groups };
     }
 

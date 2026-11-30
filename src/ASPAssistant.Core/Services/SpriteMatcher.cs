@@ -27,9 +27,14 @@ public sealed partial class SpriteMatcher : IDisposable
     private readonly double _pixelsPerUnit;
     public bool UsesPhysicalScale => _pixelsPerUnit > 0;
     private readonly List<Template> _source = [];
-    // 比对线程独立持有缩放图，避免其他格换尺度时释放正在使用的 Mat。
-    private readonly ThreadLocal<Dictionary<string, (double? Unit, List<Template> Items)>> _scaledByThread = new(() => new(StringComparer.Ordinal), true);
-    private readonly Dictionary<string, Template[]> _byName;
+    // 每种外观只保留最近尺度。换尺度与读取该组 Mat 持同一把锁，其他名字仍可并行。
+    private sealed class TemplateGroup(Template[] originals)
+    {
+        public Template[] Originals { get; } = originals;
+        public List<Template> Scaled { get; } = [];
+        public double? Unit { get; set; }
+    }
+    private readonly Dictionary<string, TemplateGroup> _byName;
 
     public SpriteMatcher(string packagePath)
     {
@@ -66,7 +71,7 @@ public sealed partial class SpriteMatcher : IDisposable
             System.Runtime.InteropServices.Marshal.Copy(pixels, 0, mask.Data, pixels.Length);
             _source.Add(new(name, skinId, tier, 0, color, mask, origin, i));
         }
-        _byName = _source.GroupBy(t => t.Name).ToDictionary(g => g.Key, g => g.ToArray());
+        _byName = _source.GroupBy(t => t.Name).ToDictionary(g => g.Key, g => new TemplateGroup(g.ToArray()));
     }
 
     /// <summary>按人工标定的脚点和格宽匹配，并排除前排遮挡轮廓。</summary>
@@ -123,14 +128,20 @@ public sealed partial class SpriteMatcher : IDisposable
             using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(radius * 4 + 1, radius * 4 + 1));
             Cv2.Dilate(blocked, blocked, kernel);
         }
-        // 缩放缓存仍由扫描线程构建；各候选只读模板，并行时独占临时 Mat。
-        var work = candidates.Distinct(StringComparer.Ordinal).Select(name => (Name: name,
-            Templates: Templates(AppearanceName(name, skins), screenPixelsPerUnit), Skin: skins?.GetValueOrDefault(name))).ToArray();
+        var work = candidates.Distinct(StringComparer.Ordinal).ToArray();
         var search = UsesPhysicalScale && Avx2.IsSupported ? new SearchImage(half) : null;
         var ranked = new SpriteCandidate?[work.Length];
         Parallel.For(0, work.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, index =>
         {
-            var (name, templates, skin) = work[index];
+            var name = work[index];
+            if (_byName.TryGetValue(AppearanceName(name, skins), out var group))
+                lock (group) ScoreCandidate(index, name, Templates(group, screenPixelsPerUnit), skins?.GetValueOrDefault(name));
+        });
+        var sorted = ranked.OfType<SpriteCandidate>().OrderByDescending(r => r.Score).ThenBy(r => r.Name, StringComparer.Ordinal).ToArray();
+        return new(sorted, sorted.Length > 1 ? sorted[0].Score - sorted[1].Score : null);
+
+        void ScoreCandidate(int index, string name, List<Template> templates, string? skin)
+        {
             using var scores = new Mat(); using var difference = new Mat();
             var values = new float[(radius * 2 + 1) * (radius * 2 + 1)];
             double best = -2, tiedScore = -2;
@@ -218,9 +229,7 @@ public sealed partial class SpriteMatcher : IDisposable
                 var mean = Cv2.Mean(difference, mask);
                 return .75 * corr + .25 * (1 - (mean.Val0 + mean.Val1 + mean.Val2) / (3 * 255));
             }
-        });
-        var sorted = ranked.OfType<SpriteCandidate>().OrderByDescending(r => r.Score).ThenBy(r => r.Name, StringComparer.Ordinal).ToArray();
-        return new(sorted, sorted.Length > 1 ? sorted[0].Score - sorted[1].Score : null);
+        }
     }
 
     // 个人图块没有透明通道，以中心80×136区域作蒙版；半尺寸、位置±8与冻结比对口径一致。
@@ -262,17 +271,16 @@ public sealed partial class SpriteMatcher : IDisposable
 
     private static readonly int[] PhysicalSizes = [97, 100, 103], LegacySizes = [104, 120, 136, 152, 168];
 
-    private List<Template> Templates(string name, double? screenPixelsPerUnit = null)
+    private List<Template> Templates(TemplateGroup group, double? screenPixelsPerUnit)
     {
         using var timing = FieldRecognitionTiming.Measure("templateScale");
-        var cache = _scaledByThread.Value!;
-        if (cache.TryGetValue(name, out var cached) && cached.Unit == screenPixelsPerUnit) return cached.Items;
+        var result = group.Scaled;
+        if (result.Count != 0 && group.Unit == screenPixelsPerUnit) return result;
         // 格宽的亚像素变化仅在目标整数宽高改变时才会改变缩放图和原点。
-        var result = cached.Items ?? [];
         int index = 0;
         using var mirrored = new Mat();
         using var mirroredMask = new Mat();
-        foreach (var source in _byName.GetValueOrDefault(name) ?? [])
+        foreach (var source in group.Originals)
             for (int flip = 0; flip <= 1; flip++)
             {
                 bool mirroredReady = false;
@@ -296,7 +304,7 @@ public sealed partial class SpriteMatcher : IDisposable
                     Cv2.Resize(flip == 1 ? mirroredMask : source.Mask, b, target, interpolation: InterpolationFlags.Nearest);
                     Point2d? origin = source.Origin is { } p
                         ? new((flip == 1 ? w - p.X : p.X) * target.Width / w, p.Y * target.Height / h) : null;
-                    var scaled = new Template(name, source.SkinId, source.Tier, size, a, b, origin, source.Variant);
+                    var scaled = new Template(source.Name, source.SkinId, source.Tier, size, a, b, origin, source.Variant);
                     if (slot == result.Count) result.Add(scaled);
                     else
                     {
@@ -305,14 +313,13 @@ public sealed partial class SpriteMatcher : IDisposable
                     }
                 }
             }
-        cache[name] = (screenPixelsPerUnit, result);
+        group.Unit = screenPixelsPerUnit;
         return result;
     }
 
     public void Dispose()
     {
-        foreach (var t in _source.Concat(_scaledByThread.Values.SelectMany(d => d.Values).SelectMany(v => v.Items)))
+        foreach (var t in _source.Concat(_byName.Values.SelectMany(g => g.Scaled)))
         { t.Color.Dispose(); t.Mask.Dispose(); }
-        _scaledByThread.Dispose();
     }
 }

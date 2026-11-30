@@ -3,6 +3,7 @@
 import type { Api, BanGroup, ControlJob, ControlMode, GameAction, BoardView, Catalog, CollectionMatch, CovenantGoal, Economy, EmulatorInstance, FieldState, PlacementPlan, Income, Lineup, MatchInfo, MatchRecord, Roster, RosterOperator, RosterScanStatus, RoundEnemies, RoundEnemy, RoundEnemyOptions, ScanStatus, Session, StrategyAdvice, AdaptAdvice, Settings, UpdateStatus } from './types'
 import raw from '../mock/catalog.json'
 import boardData from '../mock/board.json'
+import bossBoards from '../mock/boss-boards.json'
 import intel from '../mock/enemy-intel.json'
 
 // 目录数据重新生成前先用这份收入来源（生成后以数据为准）
@@ -21,6 +22,18 @@ for (const e of intel.enemies as Catalog['enemies']) if (!catalog.enemies.some((
 if (!catalog.enemyBuffs) {
   const t = Array.from({ length: 15 }, (_, i) => ({ hp: +(1.2 ** (i + 1)).toFixed(3), atk: +(1.1 ** (i + 1)).toFixed(3), attackSpeed: i >= 9 ? 10 : 0, speed: 1 }))
   catalog.enemyBuffs = { mode_single_16: t, mode_multi_normal: t }
+}
+// 图鉴首领路线（SA-17）：boss-boards.json 从 data/garrison_routes.json、garrison_maps.json 裁出 10 张图的首领关卡
+const bossLevels = bossBoards.levels as Record<string, string>
+if (!catalog.maps) catalog.maps = bossBoards.maps
+for (const b of catalog.bosses)
+  b.routeRounds ??= [14, 15].filter((r) => `${b.id}/${r}/m` in bossLevels || `${b.id}/${r}/s` in bossLevels)
+function bossBoard(q: { bossId: string; mapId: string; solo: boolean; round: number }): BoardView | null {
+  const m = (bossBoards.boards as Record<string, any>)[q.mapId]
+  const lv = m?.levels[bossLevels[`${q.bossId}/${q.round}/${q.solo ? 's' : 'm'}`]]
+  if (!lv) return null
+  const walkable = (boardData as Record<string, any>)[q.mapId]?.walkable ?? []
+  return { mapId: q.mapId, round: q.round, bossRound: true, solo: q.solo, walkable, cells: m.cells, bossWalkable: m.bossWalkable, routes: lv.routes, bossSpots: lv.bossSpots, side: null }
 }
 for (const o of catalog.operators as Partial<Catalog['operators'][number]>[])
   if (!o.skills) {
@@ -666,6 +679,7 @@ export const mockApi: Api = {
     return wait(field, 0)
   },
   board: () => wait(board(), 0),
+  bossBoard: (q) => wait(bossBoard(q), 0),
   placement: () => wait(placement(), 0),
   onBoard: (cb) => {
     boardListeners.add(cb)

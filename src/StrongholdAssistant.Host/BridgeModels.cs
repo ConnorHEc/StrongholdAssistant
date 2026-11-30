@@ -25,6 +25,8 @@ public sealed record LineupStageDto(string Name, int FromRound, int ToRound,
 public sealed record LineupDto(string Id, string Name, LineupMember[] Members, string Source,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note, DateTime UpdatedAt)
 {
+    [JsonIgnore]
+    internal bool GoalsInferred { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LineupGroupDto[]? Groups { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -105,7 +107,11 @@ public sealed record SettingsDto(string GameTheme, bool ShopMarkers, bool AutoCh
 public sealed record OperatorDefaults(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Skill = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Module = null);
-public sealed record CovenantState(string Id, bool Incomplete);
+public sealed record CovenantState(string Id, bool Incomplete)
+{
+    [JsonIgnore]
+    internal string? SelectionSource { get; init; } = "read";
+}
 public sealed record MatchInfo(string Source, string? StrategyId, CovenantState[] Covenants,
     string[] BannedOperators, string? BossId, string[] EnemyTypes,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecognizedAt = null)

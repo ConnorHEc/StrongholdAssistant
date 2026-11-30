@@ -393,7 +393,7 @@ html:root[data-modern] aside.win {
   background: var(--glass-strong);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  box-shadow: var(--pop-shadow);
+  box-shadow: var(--stack, 0 0 #0000), var(--pop-shadow);
 }
 html:root[data-modern] :is(.tip, .menu, .toast) {
   background: var(--glass-strong);

@@ -34,6 +34,12 @@ public sealed class SpriteMatcherSkinTests
             var visible = matcher.MatchCrop(crop, false, 1, ["甲"], screenPixelsPerUnit: .5, occlusion: blocked).Candidates.Single().Score;
             Assert.True(visible > .99);
             Assert.True(visible > original + .2);
+            // 两个格子共用同名模板，换尺度时仍应读到各自的分数。
+            var scales = new[] { .45, .5 };
+            double Score(double scale) => matcher.MatchCrop(crop, false, 1, ["甲"],
+                screenPixelsPerUnit: scale, occlusion: blocked).Candidates.Single().Score;
+            var expected = scales.Select(Score).ToArray();
+            Parallel.For(0, 32, i => Assert.Equal(expected[i % 2], Score(scales[i % 2]), 8));
             var target = new ASPAssistant.Core.Models.FieldSpritePatch(crop.ImEncode(".png"), [], false)
                 { Geometry = new(.5 / .00271, 0, 0, 500, 500) };
             var front = target with { Geometry = target.Geometry with { BadgeFootY = 560 } };
