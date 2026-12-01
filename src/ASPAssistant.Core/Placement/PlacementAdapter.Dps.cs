@@ -95,7 +95,8 @@ public sealed partial class PlacementAdapter
                 { Owner = summon ? candidate.Name : null });
             }
         }
-        assumptions.Add("DPS 是对单个目标的理论值，技能按整场平均摊入，不算暴击以外的随机");
+        assumptions.Add("DPS 是对单个目标的预估：普攻和技能期间分开算（技能倍率、攻速、伤害类型、减防），按 45 秒里开技能的时间加权；不算暴击以外的随机");
+        assumptions.Add("斩击、领域、弹药等机制特殊的技能按整场平均攻击力估算");
         assumptions.Add("战斗中才触发的效果没算进 DPS（叙拉古攻速窗口、伊比利亚持续伤害、击杀叠攻等）");
         return new(field.UpdatedAt, DateTimeOffset.UtcNow.ToString("O"), [.. targets],
             [.. rows.OrderByDescending(r => r.Vs[0].Total)], [.. assumptions.Distinct()]);
@@ -133,35 +134,103 @@ public sealed partial class PlacementAdapter
     private static string DamageKind(SimUnit u) =>
         u.Healer || u.Pattern.HealAura > 0 ? "治疗" : u.Arts ? "法术" : "物理";
 
-    private static string? Reach(SimUnit u) => u.Pattern switch
+    private static string? Reach(SimUnit u)
     {
-        { SkillOnly: true } => "只靠技能",
-        { Targets: >= 99 } => "范围内全部",
-        { Targets: > 1 } p => $"同时 {p.Targets} 个",
-        { HitsBlocked: true } => "阻挡的全部",
-        { SplashRadius: > 0 } => "溅射",
-        { ChainTargets: > 1 } p => $"弹射 {p.ChainTargets} 个",
-        _ => null,
-    };
+        string? normal = u.Pattern switch
+        {
+            { SkillOnly: true } => "只靠技能",
+            { Targets: >= 99 } => "范围内全部",
+            { Targets: > 1 } p => $"同时 {p.Targets} 个",
+            { HitsBlocked: true } => "阻挡的全部",
+            { SplashRadius: > 0 } => "溅射",
+            { ChainTargets: > 1 } p => $"弹射 {p.ChainTargets} 个",
+            _ => null,
+        };
+        string? skill = u.Skill switch
+        {
+            { Targets: >= 99 } => "技能时范围内全部",
+            { Targets: > 1 } s => $"技能时同时 {s.Targets} 个",
+            { HitsBlocked: true } => "技能时阻挡的全部",
+            _ => null,
+        };
+        return normal is null ? skill : skill is null ? normal : $"{normal}，{skill}";
+    }
+
+    /// <summary>Same fight length the skill cycle and build_operator_profiles.py average over.</summary>
+    private const double SkillWindowSeconds = 45;
 
     /// <summary>
-    /// Expected damage per second on one enemy of <paramref name="t"/>: the same per-hit formula as
+    /// Skills whose damage comes from a mechanism of their own in the simulator (slash series, ground fields, ammo,
+    /// ramping, stances …): their effect is only known as the average gain already in <see cref="SimUnit.Atk"/>.
+    /// </summary>
+    private static bool AveragedOnly(SimSkill s) =>
+        s.Slashes is not null || s.GroundField is not null || s.AreaBurst > 0 || s.Liberator || s.Ammo > 0
+        || s.FireWave > 0 || s.RemnantDamage > 0 || s.StopsAttack || s.BardZone > 0 || s.MeleeDuringSkill
+        || s.FrozenGain > 0 || s.CastOnDamage || s.StanceAspd > 0 || s.DecayingAspd > 0 || s.AtkPerHit > 0
+        || s.MarkDamage > 0 || s.Charges > 1;
+
+    /// <summary>
+    /// Seconds the skill runs within <see cref="SkillWindowSeconds"/>, on the simulator's SP rules: auto-charged 1 SP
+    /// per second (+ talent SP), attack-charged 1 SP per normal attack, hit-charged about 1 SP per 2 s.
+    /// A skill without a duration is one empowered attack per cast.
+    /// </summary>
+    internal static double SkillUptime(SimUnit u, SimSkill s, double skillInterval)
+    {
+        double perSp = s.Charge switch
+        {
+            SkillCharge.Attack => Math.Max(0.05, u.Interval),
+            SkillCharge.Hit => 2.0,
+            _ => 1 / (1 + Math.Max(0, u.SpPerSecond)),
+        };
+        double active = s.Duration > 0 ? s.Duration : skillInterval;
+        double t = Math.Max(0, (s.Cost - s.Init) * perSp), on = 0;
+        while (t < SkillWindowSeconds)
+        {
+            on += Math.Min(active, SkillWindowSeconds - t);
+            t += active + s.Cost * perSp;
+        }
+        return on;
+    }
+
+    /// <summary>
+    /// Expected damage per second on one enemy of <paramref name="t"/>, with the same per-hit formula as
     /// <see cref="ClearSimulator"/> (defence / resistance with the 5 % floor, ignores, riders, damage scales).
-    /// Healers report healing per second (attack ÷ interval).
+    /// With a modelled skill, normal attacks and the skill's window are counted apart (the skill's multiplier,
+    /// attack speed, hits, damage type and defence / resistance debuffs) and weighted by how long each lasts;
+    /// otherwise the fight-average attack is used. Healers report healing per second (attack ÷ interval).
     /// </summary>
     internal static double Dps(SimUnit u, DpsTarget t)
     {
         double rate = u.Pattern.HitsPerAttack / Math.Max(0.05, u.Interval);
         if (u.Healer || u.Pattern.HealAura > 0) return u.Atk * rate;
-        double Arts(double amount) =>
-            amount <= 0 ? 0 : Math.Max(amount * (1 - Math.Clamp(t.Res - u.ResIgnore, 0, 100) / 100), 0.05 * amount);
-        double Physical(double amount) =>
-            Math.Max(amount - Math.Max(0, t.Def * (1 - u.DefIgnoreRatio) - u.DefIgnore), 0.05 * amount);
-        double atk = u.Atk, panel = u.Atk / Math.Max(1e-9, u.SkillFactor);
-        double hit = u.Arts ? Arts(atk) : Physical(atk);
-        if (u.Weakness) hit = Math.Max(Physical(atk), Arts(atk));
-        hit += Arts(u.ExtraArts * atk) + Arts(u.EquipmentExtraArts * panel) + u.ExtraTrue * panel;
+        double panel = u.Atk / Math.Max(1e-9, u.SkillFactor);
+        double dot = ArtsOn(u.DotDps, t.Res - u.ResIgnore);
+        if (u.Skill is not { } s || AveragedOnly(s))
+            return Phase(u, t, u.Atk, panel, u.Interval, null) + dot;
+        double baseInterval = Math.Max(0.05, u.BaseAttackInterval);
+        double skillInterval = baseInterval / Math.Max(0.1, baseInterval / Math.Max(0.05, u.Interval) + s.SkillAspd / 100);
+        if (s.SkillIntervalDelta != 0) skillInterval *= Math.Max(0.1, (baseInterval + s.SkillIntervalDelta) / baseInterval);
+        double on = Math.Clamp(SkillUptime(u, s, skillInterval), 0, SkillWindowSeconds);
+        double normal = u.Pattern.SkillOnly || s.OnlySkillAttacks ? 0 : Phase(u, t, panel, panel, u.Interval, null);
+        double skill = Phase(u, t, panel * s.Gain, panel, skillInterval, s);
+        return (normal * (SkillWindowSeconds - on) + skill * on) / SkillWindowSeconds + dot;
+    }
+
+    private static double ArtsOn(double amount, double res) =>
+        amount <= 0 ? 0 : Math.Max(amount * (1 - Math.Clamp(res, 0, 100) / 100), 0.05 * amount);
+
+    /// <summary>Damage per second while attacking at <paramref name="atk"/> every <paramref name="interval"/> s.</summary>
+    private static double Phase(SimUnit u, DpsTarget t, double atk, double panel, double interval, SimSkill? s)
+    {
+        double res = t.Res + (s?.EnemyResAdd ?? 0) - (s?.ResIgnore ?? 0) - u.ResIgnore;
+        double def = Math.Max(0, t.Def * (s?.EnemyDefScale ?? 1) * (1 - u.DefIgnoreRatio) - u.DefIgnore);
+        double physical = Math.Max(atk - def, 0.05 * atk), arts = ArtsOn(atk, res);
+        var kind = s is { Damage: not SkillDamage.Same } ? s.Damage : u.Arts ? SkillDamage.Arts : SkillDamage.Same;
+        double hit = kind switch { SkillDamage.True => atk, SkillDamage.Arts => arts, _ => physical };
+        if (u.Weakness && kind != SkillDamage.True) hit = Math.Max(physical, arts);
+        hit += ArtsOn(u.ExtraArts * atk, t.Res - u.ResIgnore) + ArtsOn(u.EquipmentExtraArts * panel, t.Res - u.ResIgnore)
+            + u.ExtraTrue * panel;
         hit *= u.OutputScale * u.DamageScale * (1 + u.Fragile);
-        return hit * rate + Arts(u.DotDps);
+        return hit * u.Pattern.HitsPerAttack * Math.Max(1, s?.Hits ?? 1) / Math.Max(0.05, interval);
     }
 }

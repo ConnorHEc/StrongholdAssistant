@@ -32,8 +32,27 @@ public class DpsTests(ITestOutputHelper output)
         Assert.Equal(1000 - (1000 * .5 - 100), PlacementAdapter.Dps(piercer, new("t", "", 1000, 0)), 6);
     }
 
+    [Fact]
+    public void SkillWindowIsCountedApartFromNormalAttacks()
+    {
+        // 面板 1000、间隔 1 秒；技能 20 SP 自动回复、持续 10 秒、攻击 ×3：45 秒里第 20～30 秒开着。
+        var skill = new SimSkill(3, 20, 0, 10, SkillCharge.Auto);
+        double factor = 1 + 2 * 10 / 45.0;
+        var unit = Unit(1000 * factor) with { SkillFactor = factor, Skill = skill, BaseAttackInterval = 1 };
+        Assert.Equal(10, PlacementAdapter.SkillUptime(unit, skill, 1), 6);
+        // 木桩上与整场平均一致。
+        Assert.Equal(1000 * factor, PlacementAdapter.Dps(unit, new("t", "", 0, 0)), 6);
+        // 高防：普攻只剩 5 %（50），技能期间 3000 − 1000 = 2000；比先平均攻击再减防（≈444）高。
+        Assert.Equal((50 * 35 + 2000 * 10) / 45.0, PlacementAdapter.Dps(unit, new("t", "", 1000, 0)), 6);
+        // 技能改打法术并减防的情况按技能期间各自结算。
+        var arts = unit with { Skill = skill with { Damage = SkillDamage.Arts } };
+        Assert.Equal((50 * 35 + 3000 * .8 * 10) / 45.0, PlacementAdapter.Dps(arts, new("t", "", 1000, 20)), 6);
+        var shred = unit with { Skill = skill with { EnemyDefScale = .5 } };
+        Assert.Equal((50 * 35 + 2500 * 10) / 45.0, PlacementAdapter.Dps(shred, new("t", "", 1000, 0)), 6);
+    }
+
     private static PlacementInput Input(GarrisonMap map, PlacementPlanner planner, string?[] board,
-        Func<int, FieldEquipment[]?>? equipment = null, PlacementLayers[]? bar = null)
+        Func<int, FieldEquipment[]?>? equipment = null, PlacementLayers[]? bar = null, Func<int, bool?>? elite = null)
     {
         var occupied = new HashSet<BoardCell>();
         var units = board.Select((n, i) =>
@@ -49,6 +68,7 @@ public class DpsTests(ITestOutputHelper output)
             json["units"]![i]!["status"] = "sure";
             if (equipment?.Invoke(i) is { } items)
                 json["units"]![i]!["equipment"] = JsonSerializer.SerializeToNode(items, HostApi.JsonOptions);
+            if (elite?.Invoke(i) is { } e) json["units"]![i]!["elite"] = e;
         }
         return new(json.Deserialize<PlacementField>(HostApi.JsonOptions)!, 5, "mode_multi_normal", false, null,
             ["SPECIAL", "ELEMENT", "DOT"], null, bar, null, null, new Dictionary<string, string?>(), "balanced");
@@ -112,6 +132,24 @@ public class DpsTests(ITestOutputHelper output)
         Assert.True(after.Equipment > 0);
         Assert.Equal(before.Base, after.Base);
         Assert.DoesNotContain(armed.Operators.Where(r => r.Operator != "塔露拉"), r => r.Vs[1].Equipment != 0);
+    }
+
+    [Fact]
+    public async Task MarkedEliteUsesEliteStats()
+    {
+        var (map, planner, adapter) = await Load();
+        string?[] board = ["塔露拉", "Mon3tr", "机械师"];
+        var normal = adapter.ComputeDps(Input(map, planner, board))!;
+        var elite = adapter.ComputeDps(Input(map, planner, board, elite: i => i == 0 ? true : null))!;
+        Print(elite);
+        var before = normal.Operators.Single(r => r.Operator == "塔露拉");
+        var after = elite.Operators.Single(r => r.Operator == "塔露拉");
+        output.WriteLine($"塔露拉 普通 {before.BaseAtk} 攻 / {before.Vs[1].Total} DPS → 精锐 {after.BaseAtk} 攻 / {after.Vs[1].Total} DPS");
+        Assert.False(before.Elite);
+        Assert.True(after.Elite);
+        Assert.True(after.BaseAtk > before.BaseAtk);
+        Assert.True(after.Vs[1].Total > before.Vs[1].Total);
+        Assert.Contains("精锐按没有算", normal.Assumptions);
     }
 
     [Fact]
