@@ -1,3 +1,4 @@
+// 2026-11-30 增补：DPS 面板与手动标精锐的演示数据；见 NOTICE。
 // 原型用的假后端：数据取自参考项目的当期数据表，本局信息仿照 TestData/info-ingame-1920x1080.png。
 // 禁用推算是粗略的假实现，只为让界面能走通；真实逻辑在参考项目的 BanScreenAnalyzer。
 import type { Api, BanGroup, ControlJob, ControlMode, GameAction, BoardView, Catalog, CollectionMatch, CovenantGoal, Economy, EmulatorInstance, FieldState, PlacementPlan, DpsResult, Income, Lineup, MatchInfo, MatchRecord, Roster, RosterOperator, RosterScanStatus, RoundEnemies, RoundEnemy, RoundEnemyOptions, ScanStatus, Session, StrategyAdvice, AdaptAdvice, Settings, UpdateStatus } from './types'
@@ -686,6 +687,11 @@ export const mockApi: Api = {
   exportCollection: (id) => wait(String.raw`C:\Users\你\Desktop\高效雅雅-采集-${collections.find((c) => c.id === id)!.startedAt.slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}.zip`, 800),
   clearCollections: async () => {
     collections = collections.filter((c) => c.ongoing).map((c) => ({ ...c, rounds: 0, frames: 0, answers: 0, bytes: 0 }))
+  },
+  setFieldElite: (cell, elite) => {
+    field = { ...field, updatedAt: new Date().toISOString(), units: field.units.map((u) => (u.zone === cell.zone && u.col === cell.col && u.row === cell.row ? { ...u, elite } : u)) }
+    fieldListeners.forEach((cb) => cb(structuredClone(field)))
+    return wait(field, 0)
   },
   setFieldOperator: (cell, operator) => {
     field = {

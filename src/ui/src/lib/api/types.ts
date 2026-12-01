@@ -1,3 +1,4 @@
+// 2026-11-30 增补：DPS 面板与手动标精锐的接口；见 NOTICE。
 // 界面与后端之间的接口定义（设计定义，工程在 C# 侧照着实现）。
 // 原型阶段由 mock.ts 实现；接入宿主后换成 WebView2 消息桥的实现，组件不改。
 
@@ -1634,6 +1635,8 @@ export interface Api {
    * 对只有手动加、识别从没看到的格子传 null 就是移除
    */
   setFieldOperator(cell: FieldCell, operator: string | null): Promise<FieldState>
+  /** 手动标这格的人是不是精锐（增补；null = 不知道）。标记跟着人走，换人才清掉。返回更新后的状态，也会推送 field */
+  setFieldElite(cell: FieldCell, elite: boolean | null): Promise<FieldState>
   /**
    * 现在认一次场上（v1.0.1）：拿当前画面读角标、认人（沿用本局有的人、确认过的人、个人模板），然后算一次站位推荐。
    * 自动识别开着关着都能用。返回认出的场上状态，也推送 field 和 placement。

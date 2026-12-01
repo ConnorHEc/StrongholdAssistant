@@ -1,4 +1,5 @@
 <script lang="ts">
+  // 2026-11-30 增补：点选面板加手动标精锐、棋子精锐角标；见 NOTICE。
   import { control, MODES } from '../lib/control.svelte'
   import { slide } from 'svelte/transition'
   import { opMatches } from '../lib/opsearch'
@@ -227,6 +228,14 @@
       ? app.catalog.operators.filter((o) => o.tier === selUnit.tier && opMatches(o.name, q)).map((o) => o.name)
       : [],
   )
+  // 手动标精锐（增补）：只改这一格的精锐标记，面板保持打开方便连续改
+  async function toggleElite(u: FieldUnit) {
+    try {
+      await field.setElite(u, u.elite ? false : true)
+    } catch (e) {
+      app.showToast((e as Error).message, true)
+    }
+  }
   async function confirm(name: string | null) {
     const u = selUnit
     if (!u) return
@@ -282,6 +291,7 @@
     <i class="tier">{ROMAN[u.tier]}</i>
     {#if u.status === 'pending' || u.status === 'unknown'}<b class="q">?</b>{/if}
     {#if u.status === 'auto'}<em class="auto">自动</em>{/if}
+    {#if u.elite}<em class="elite" title="精锐">精</em>{/if}
   </span>
 {/snippet}
 
@@ -481,6 +491,12 @@
                 {/each}
               </div>
               <button class="back" onclick={() => (all = false)}><Icon name="arrowLeft" size={13} />回到候选</button>
+            {/if}
+            {#if selUnit.operator}
+              <button class="elitetoggle" class:on={selUnit.elite === true} onclick={() => toggleElite(selUnit)}
+                title="3 合 1 后的精锐形态助手认不出来，在这里标；DPS 和站位推荐会按精锐的属性和技能算">
+                <i></i>{selUnit.elite ? '精锐（点一下改回普通）' : '标为精锐（3 合 1 后）'}
+              </button>
             {/if}
             {#if selUnit.operator}<button class="clear" onclick={() => confirm(null)}>{selUnit.source === 'manual' ? '移除（这格其实没人，或改成不知道是谁）' : '改成不知道是谁'}</button>{/if}
           </div>
@@ -971,6 +987,18 @@
     color: var(--fg-1);
     background: rgb(var(--shade-rgb) / 0.65);
   }
+  /* 增补：手动标的精锐 */
+  .elite {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    padding: 0 2px;
+    font-style: normal;
+    font-size: var(--fs-3xs);
+    line-height: 1.3;
+    color: var(--gold-ink);
+    background: var(--gold);
+  }
   .unit:hover .face {
     box-shadow:
       inset 0 0 0 1px var(--line-hi),
@@ -1379,6 +1407,32 @@
     gap: 3px;
     font-size: var(--fs-xs);
     color: var(--fg-3);
+  }
+  .elitetoggle {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px 2px 6px;
+    font-size: var(--fs-xs);
+    color: var(--fg-2);
+    border: 1px solid var(--line);
+  }
+  .elitetoggle i {
+    width: 8px;
+    height: 8px;
+    border: 1px solid var(--fg-3);
+  }
+  .elitetoggle.on {
+    color: var(--gold);
+    border-color: rgb(var(--gold-rgb) / 0.6);
+  }
+  .elitetoggle.on i {
+    background: var(--gold);
+    border-color: var(--gold);
+  }
+  .elitetoggle:hover {
+    color: var(--fg-1);
   }
   .back:hover,
   .clear:hover {

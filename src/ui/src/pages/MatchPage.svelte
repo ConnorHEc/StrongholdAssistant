@@ -1,4 +1,5 @@
 <script lang="ts">
+  // 2026-11-30 增补：本局页加 DPS 面板；见 NOTICE。
   import { slide } from 'svelte/transition'
   import { cubicOut } from 'svelte/easing'
   import { app } from '../lib/state.svelte'

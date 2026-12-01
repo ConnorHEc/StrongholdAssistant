@@ -1,3 +1,4 @@
+// 2026-11-30 增补：DPS 面板与手动标精锐的接口；见 NOTICE。
 // WebView2 消息桥（界面一侧）。协议由设计定义，宿主（C#）照此实现：
 //   界面 → 宿主  { id: number, method: keyof Api, params: unknown[] }   postMessage 发对象
 //   宿主 → 界面  { id, result } 或 { id, error: string }                 回应同 id 的请求
@@ -56,6 +57,7 @@ export const bridgeApi: Api = {
   match: call('match'),
   field: call('field'),
   setFieldOperator: call('setFieldOperator'),
+  setFieldElite: call('setFieldElite'),
   recognizeField: call('recognizeField'),
   confirmField: call('confirmField'),
   collections: call('collections'),

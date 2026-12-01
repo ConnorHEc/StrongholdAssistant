@@ -1,3 +1,4 @@
+// 2026-11-30 增补：手动标精锐；见 NOTICE。
 // 场上与小棋盘（任务 169）：识别出的场上状态、地图与本回合路线、站位推荐，加玩家在小棋盘上自己拖人推演的本地布局。
 // 推演只在界面里，不动游戏、不存盘；一键回到识别结果
 import { api } from './api'
@@ -92,6 +93,11 @@ class FieldStore {
 
   async confirm(cell: FieldCell, operator: string | null) {
     this.state = await api.setFieldOperator(cell, operator)
+  }
+
+  /** 手动标精锐（增补）：3 合 1 后的形态识别不到，由玩家标；DPS 和站位推荐按精锐算 */
+  async setElite(cell: FieldCell, elite: boolean | null) {
+    this.state = await api.setFieldElite(cell, elite)
   }
 }
 
