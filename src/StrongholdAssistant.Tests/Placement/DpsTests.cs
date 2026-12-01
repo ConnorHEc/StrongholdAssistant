@@ -178,6 +178,20 @@ public class DpsTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task ResultSerializesForTheBridge()
+    {
+        var (map, planner, adapter) = await Load();
+        var result = adapter.ComputeDps(Input(map, planner, ["塔露拉", "Mon3tr", "机械师", "乌啾", "维伊", "冻河"],
+            equipment: i => i == 0 ? [new FieldEquipment("维式重锤", true)] : null) with { ManualLayers = new Dictionary<string, int> { ["arcane"] = 271 } })!;
+        var json = JsonSerializer.Serialize(result, HostApi.JsonOptions);
+        output.WriteLine(json[..Math.Min(600, json.Length)]);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("operators").GetArrayLength() > 0);
+        Assert.Equal("manual", doc.RootElement.GetProperty("layers").EnumerateArray().Single(l => l.GetProperty("id").GetString() == "arcane").GetProperty("source").GetString());
+        Assert.True(doc.RootElement.GetProperty("operators")[0].GetProperty("vs")[0].TryGetProperty("total", out _));
+    }
+
+    [Fact]
     public async Task EmptyBoardHasNoResult()
     {
         var (map, planner, adapter) = await Load();
