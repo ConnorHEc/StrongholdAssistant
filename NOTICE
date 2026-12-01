@@ -16,11 +16,14 @@ interface and adds a host process and message bridge. Modification notices
 are kept in the source headers of each changed file.
 This derivative is not an official release from either upstream project.
 
-This fork (ConnorHEc/StrongholdAssistant) adds an operator DPS panel: theoretical
-single-target damage per second of the operators on the board, split into the
-operator itself, covenants/auras and equipment (src/ASPAssistant.Core/Placement/
-PlacementAdapter.Dps.cs, src/StrongholdAssistant.Host/HostApi.Dps.cs,
-src/ui/src/components/DpsPanel.svelte). Modifications copyright (c) 2026 its
+This fork (ConnorHEc/StrongholdAssistant) adds a 对局 (battle) page with an
+estimated single-target DPS per operator on the board, split into the operator
+itself, covenants/auras and equipment, and manual elite and equipment marking
+(src/ASPAssistant.Core/Placement/PlacementAdapter.Dps.cs,
+src/ASPAssistant.Core/Services/FieldTracker.Elite.cs,
+src/StrongholdAssistant.Host/HostApi.Dps.cs, HostApi.Elite.cs,
+src/ui/src/pages/BattlePage.svelte, components/BattleUnits.svelte,
+components/EquipPicker.svelte, lib/dps.svelte.ts). Modifications copyright (c) 2026 its
 contributors; changed files carry modification notices in their source headers.
 
 MuMu emulator support (ADB screenshots, locating the MuMu game display and

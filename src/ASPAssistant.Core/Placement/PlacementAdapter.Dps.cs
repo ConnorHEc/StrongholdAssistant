@@ -26,8 +26,20 @@ public sealed record OperatorDps(string Operator, FieldCell Cell, bool Elite, st
     public string? Owner { get; init; }
 }
 
+/// <summary>
+/// A covenant on the board whose layers change the numbers: the layers used, where they came from
+/// (read = 游戏顶栏读到, manual = 玩家手动填, none = 没有，按 0 算) and how many operators count towards it.
+/// </summary>
+public sealed record DpsLayer(string Id, string Name, int Layers, string Source, int Count, int? ActivateAt)
+{
+    public bool Active => ActivateAt is int need && Count >= need;
+}
+
 public sealed record DpsResult(string BasedOn, string ComputedAt, DpsTarget[] Targets, OperatorDps[] Operators,
-    string[] Assumptions);
+    string[] Assumptions)
+{
+    public DpsLayer[] Layers { get; init; } = [];
+}
 
 public sealed partial class PlacementAdapter
 {
@@ -99,7 +111,30 @@ public sealed partial class PlacementAdapter
         assumptions.Add("斩击、领域、弹药等机制特殊的技能按整场平均攻击力估算");
         assumptions.Add("战斗中才触发的效果没算进 DPS（叙拉古攻速窗口、伊比利亚持续伤害、击杀叠攻等）");
         return new(field.UpdatedAt, DateTimeOffset.UtcNow.ToString("O"), [.. targets],
-            [.. rows.OrderByDescending(r => r.Vs[0].Total)], [.. assumptions.Distinct()]);
+            [.. rows.OrderByDescending(r => r.Vs[0].Total)], [.. assumptions.Distinct()])
+        { Layers = LayerReport(input, onBoard, layers) };
+    }
+
+    /// <summary>The board's covenants that have a per-layer effect, with the layers the numbers used.</summary>
+    private DpsLayer[] LayerReport(PlacementInput input, IReadOnlyList<PlacementCandidate> onBoard, IReadOnlyDictionary<string, int> layers)
+    {
+        // 同盟约的人数按不同干员算（同名副本只算一次），转职给的盟约也算。
+        var members = new Dictionary<string, HashSet<string>>();
+        foreach (var c in onBoard)
+        {
+            var op = _operators[c.Name];
+            foreach (var name in op.CoreCovenants.Concat(op.AdditionalCovenants).Concat(c.Transforms))
+                (members.TryGetValue(name, out var set) ? set : members[name] = []).Add(c.Name);
+        }
+        var read = (input.CovenantBar ?? []).Where(b => b.Layers is not null).Select(b => b.Id).ToHashSet();
+        return [.. members.Where(m => PlacementPlanner.PerLayer(m.Key) > 0 && _ids.ContainsKey(m.Key))
+            .Select(m =>
+            {
+                string id = _ids[m.Key];
+                string source = read.Contains(id) ? "read" : input.ManualLayers.ContainsKey(id) ? "manual" : "none";
+                return new DpsLayer(id, m.Key, layers.GetValueOrDefault(m.Key), source, m.Value.Count, _activation.GetValueOrDefault(m.Key));
+            })
+            .OrderByDescending(l => l.Active).ThenByDescending(l => l.Layers).ThenByDescending(l => l.Count)];
     }
 
     private Dictionary<string, SimUnit> Units(GarrisonMap map, IReadOnlyList<PlacementCandidate> pool,

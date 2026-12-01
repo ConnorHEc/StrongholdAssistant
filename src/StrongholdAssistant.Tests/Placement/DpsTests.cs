@@ -153,6 +153,31 @@ public class DpsTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task CovenantLayersRaiseDpsAndAreReported()
+    {
+        var (map, planner, adapter) = await Load();
+        string?[] board = ["塔露拉", "Mon3tr", "机械师", "乌啾", "维伊", "冻河"];
+        var plain = adapter.ComputeDps(Input(map, planner, board))!;
+        foreach (var l in plain.Layers) output.WriteLine($"{l.Name}({l.Id}) {l.Count}/{l.ActivateAt} 激活={l.Active} 层={l.Layers} 来源={l.Source}");
+        Assert.NotEmpty(plain.Layers);
+        Assert.All(plain.Layers, l => Assert.Equal("none", l.Source));
+        var active = plain.Layers.Where(l => l.Active).ToArray();
+        Assert.NotEmpty(active);
+        var manual = active.ToDictionary(l => l.Id, _ => 300);
+        var boosted = adapter.ComputeDps(Input(map, planner, board) with { ManualLayers = manual })!;
+        Assert.All(boosted.Layers.Where(l => manual.ContainsKey(l.Id)), l => { Assert.Equal("manual", l.Source); Assert.Equal(300, l.Layers); });
+        double before = plain.Operators.Sum(o => o.Vs[1].Total), after = boosted.Operators.Sum(o => o.Vs[1].Total);
+        output.WriteLine($"木桩总 DPS：0 层 {before} → 300 层 {after}");
+        Assert.True(after > before * 1.3);
+        Assert.Contains(boosted.Assumptions, a => a.Contains("手动填"));
+        // 读到的层数优先于手动填的。
+        var read = adapter.ComputeDps(Input(map, planner, board, bar: [new PlacementLayers(active[0].Id, 10)]) with { ManualLayers = manual })!;
+        var first = read.Layers.Single(l => l.Id == active[0].Id);
+        Assert.Equal("read", first.Source);
+        Assert.Equal(10, first.Layers);
+    }
+
+    [Fact]
     public async Task EmptyBoardHasNoResult()
     {
         var (map, planner, adapter) = await Load();

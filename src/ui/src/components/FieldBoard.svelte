@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 2026-11-30 增补：点选面板加手动标精锐、棋子精锐角标；见 NOTICE。
+  // 2026-11-30 增补：点选面板加手动标精锐、棋子精锐角标，可由对局页接管点选；见 NOTICE。
   import { control, MODES } from '../lib/control.svelte'
   import { slide } from 'svelte/transition'
   import { opMatches } from '../lib/opsearch'
@@ -174,7 +174,15 @@
   let all = $state(false)
   let q = $state('')
   const selUnit = $derived(field.units.find((u) => cellKey(u) === sel) ?? null)
+  // 增补：对局页传入 onpick 时，点棋子交给页面（选中下面的干员行），不展开这里的点选面板
+  interface Props {
+    onpick?: (u: FieldUnit) => void
+    /** 外部选中的格子（cellKey），高亮用 */
+    selected?: string | null
+  }
+  let { onpick, selected = null }: Props = $props()
   function pick(u: FieldUnit) {
+    if (onpick) return onpick(u)
     sel = sel === cellKey(u) ? null : cellKey(u)
     addCell = null
     all = false
@@ -307,7 +315,7 @@
     <button
       class="unit"
       class:moved={!sameCell(x.at, x.unit)}
-      class:sel={sel === cellKey(x.unit)}
+      class:sel={(onpick ? selected : sel) === cellKey(x.unit)}
       class:dragging={drag?.moved && drag.unit === x.unit}
       onpointerdown={(e) => down(e, x.unit)}
       onpointermove={moveP}

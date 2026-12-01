@@ -99,6 +99,11 @@ class FieldStore {
   async setElite(cell: FieldCell, elite: boolean | null) {
     this.state = await api.setFieldElite(cell, elite)
   }
+
+  /** 手动配装备（增补）：没选中过的干员读不到装备，由玩家配；DPS 和站位推荐按它算 */
+  async setEquipment(cell: FieldCell, equipment: { name: string; elite: boolean | null }[] | null) {
+    this.state = await api.setFieldEquipment(cell, equipment)
+  }
 }
 
 export const field = new FieldStore()

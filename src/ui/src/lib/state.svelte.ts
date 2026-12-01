@@ -1,3 +1,4 @@
+// 2026-11-30 增补：加「对局」页（battle），默认打开；见 NOTICE。
 // 界面状态：从 api 取数据，派生出各页要用的视图
 import { api } from './api'
 import { shareText } from './share'
@@ -9,7 +10,7 @@ import { currentStage, stageView, editStage } from './stages'
 import { ELITE_COVENANT, fillDefaults, defaultsFromLineup } from './opconfig'
 import type { AppInfo, Catalog, Connection, Covenant, CovenantGoal, Equipment, Lineup, LineupGroup, LineupMember, MatchInfo, Operator, ScanStatus, Session, Settings, ShopAdvice, UpdateStatus } from './api'
 
-export type Tab = 'match' | 'lineup' | 'codex' | 'history'
+export type Tab = 'battle' | 'match' | 'lineup' | 'codex' | 'history'
 export type LineupView = 'target' | 'mine' | 'plaza' | 'skland'
 export type Detail =
   | { kind: 'operator'; name: string }
@@ -68,7 +69,7 @@ export class AppState {
   shopAdvice = $state<ShopAdvice | null>(null)
   lineups = $state<Lineup[]>(lineups)
   session = $state<Session>(session)
-  tab = $state<Tab>((location.hash.slice(1) as Tab) || 'match')
+  tab = $state<Tab>((location.hash.slice(1) as Tab) || 'battle')
   /** 顶栏追踪的「N 项」点进图鉴时置 true，图鉴页打开「追踪中」后清掉（v1.2.7） */
   codexTracked = $state(false)
   lineupView = $state<LineupView>('target')

@@ -1,4 +1,4 @@
-// 2026-11-30：注册 DPS 面板（dps）与手动标精锐（setFieldElite）；见 NOTICE。
+// 2026-11-30：注册 DPS 面板（dps）、手动标精锐、配装备与填盟约层数；见 NOTICE。
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -536,6 +536,8 @@ public sealed partial class HostApi
             case "bossBoard": return BossBoard(Read<BossBoardQuery>(0));
             case "setFieldOperator": return SetFieldOperator(Read<FieldCell>(0), Read<string?>(1));
             case "setFieldElite": return SetFieldElite(Read<FieldCell>(0), Read<bool?>(1));
+            case "setFieldEquipment": return SetFieldEquipment(Read<FieldCell>(0), Read<FieldEquipment[]?>(1));
+            case "setCovenantLayers": SetCovenantLayers(Read<string>(0), Read<int?>(1)); return null;
             case "addIncome": return AddIncome(Read<string>(0), Read<bool>(1));
             case "removeIncome": return RemoveIncome(Read<string>(0));
             case "history": return History();

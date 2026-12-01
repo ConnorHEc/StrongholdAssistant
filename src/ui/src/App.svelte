@@ -1,4 +1,5 @@
 <script lang="ts">
+  // 2026-11-30 增补：加「对局」页；见 NOTICE。
   import { app } from './lib/state.svelte'
   import TitleBar from './components/TitleBar.svelte'
   import BondTracker from './components/BondTracker.svelte'
@@ -9,6 +10,7 @@
   import LineupEditor from './components/LineupEditor.svelte'
   import SettingsSheet from './components/SettingsSheet.svelte'
   import MatchPage from './pages/MatchPage.svelte'
+  import BattlePage from './pages/BattlePage.svelte'
   import LineupPage from './pages/LineupPage.svelte'
   import CodexPage from './pages/CodexPage.svelte'
   import HistoryPage from './pages/HistoryPage.svelte'
@@ -91,7 +93,7 @@
   })
 
   // 切换标签时页面从切换方向滑入：往右边的标签切，新页面从右边进来
-  const order = ['match', 'lineup', 'codex', 'history']
+  const order = ['battle', 'match', 'lineup', 'codex', 'history']
   let prev = app.tab
   let dir = $state(1)
   $effect.pre(() => {
@@ -181,7 +183,9 @@
         <div class:fill={app.tab === 'history' || (app.workbench && app.tab === 'lineup')} in:fly={{ x: 28 * dir, duration: 240, easing: cubicOut }}>
           <!-- 一页渲染出错只挡住这一页，别的页照常能切 -->
           <svelte:boundary onerror={(e) => reportUiError(`${app.tab} 页出错`, e)}>
-            {#if app.tab === 'match'}
+            {#if app.tab === 'battle'}
+              <BattlePage />
+            {:else if app.tab === 'match'}
               <MatchPage />
             {:else if app.tab === 'lineup'}
               <LineupPage />

@@ -1530,6 +1530,19 @@ export interface DpsResult {
   /** 按第一个参照敌人的总 DPS 从高到低 */
   operators: OperatorDps[]
   assumptions: string[]
+  /** 场上会按层数变强的盟约，和这次用的层数；source：read 游戏顶栏读到、manual 手动填、none 没有（按 0 算） */
+  layers?: DpsLayer[]
+}
+
+export interface DpsLayer {
+  id: CovenantId
+  name: string
+  layers: number
+  source: 'read' | 'manual' | 'none'
+  /** 场上算进这个盟约的人数（同名只算一个）和激活要几人 */
+  count: number
+  activateAt: number | null
+  active: boolean
 }
 
 /** 一种摆法的模拟结果（近似）：按真实强度 */
@@ -1637,6 +1650,10 @@ export interface Api {
   setFieldOperator(cell: FieldCell, operator: string | null): Promise<FieldState>
   /** 手动标这格的人是不是精锐（增补；null = 不知道）。标记跟着人走，换人才清掉。返回更新后的状态，也会推送 field */
   setFieldElite(cell: FieldCell, elite: boolean | null): Promise<FieldState>
+  /** 手动指定这格的人带的装备（增补；null = 不知道）。详情面板之后读到的装备会覆盖它。返回更新后的状态，也会推送 field */
+  setFieldEquipment(cell: FieldCell, equipment: { name: string; elite: boolean | null }[] | null): Promise<FieldState>
+  /** 手动填某个盟约的层数（增补；null = 清掉），只对本局有效；读到层数的盟约以读到的为准。之后宿主重算并推送 dps */
+  setCovenantLayers(id: CovenantId, layers: number | null): Promise<void>
   /**
    * 现在认一次场上（v1.0.1）：拿当前画面读角标、认人（沿用本局有的人、确认过的人、个人模板），然后算一次站位推荐。
    * 自动识别开着关着都能用。返回认出的场上状态，也推送 field 和 placement。

@@ -1,7 +1,9 @@
 <script lang="ts">
+  // 2026-11-30 增补：加「对局」标签；见 NOTICE。
   import { app, type Tab } from '../lib/state.svelte'
 
   const tabs: { id: Tab; label: string; en: string }[] = [
+    { id: 'battle', label: '对局', en: 'Battle' },
     { id: 'match', label: '本局', en: 'Match' },
     { id: 'lineup', label: '阵容', en: 'Lineup' },
     { id: 'codex', label: '图鉴', en: 'Archive' },

@@ -1,5 +1,5 @@
 // 转职判定改编自 CarlosDJY d3dc2f9 的 LineupEquipmentService（Apache-2.0）；改为读取本局各副本装备。
-// 2026-11-30：抽出候选池、策略与盟约层数解析，供 DPS 面板复用；见 NOTICE。
+// 2026-11-30：抽出候选池、策略与盟约层数解析供 DPS 复用；加手动盟约层数与盟约激活人数；见 NOTICE。
 using System.Text.Json;
 using ASPAssistant.Core.Models;
 using ASPAssistant.Core.Services;
@@ -22,6 +22,8 @@ public sealed record PlacementInput(PlacementField Field, int? Round, string? Mo
     string? StrategyId, Roster? Roster, IReadOnlyDictionary<string, string?> Skills, string Goal)
 {
     public IReadOnlyDictionary<string, string?> Modules { get; init; } = new Dictionary<string, string?>();
+    /// <summary>玩家手动填的盟约层数（盟约 id → 层数）；只补没读到层数的盟约。</summary>
+    public IReadOnlyDictionary<string, int> ManualLayers { get; init; } = new Dictionary<string, int>();
 }
 public sealed record PlacementMove(string Operator, FieldCell From, FieldCell To, string? Facing);
 public sealed record PlacementStream(string Label, double Chance, double Enemies, double Leaked);
@@ -45,6 +47,7 @@ public sealed partial class PlacementAdapter
     private readonly GarrisonSpawnStore _spawns;
     private readonly PlacementPlanner _planner;
     private SummonDefinition[] _summons = [];
+    private Dictionary<string, int?> _activation = [];
     private HashSet<string> _prototypePicks = [];
 
     public string[] PossibleEnemies(int round, string mode, string[] types, string[] bosses, string? selectedBoss)
@@ -85,7 +88,8 @@ public sealed partial class PlacementAdapter
             .Select(p => p.Name).ToHashSet();
         return new(operators, ids, transforms, await CombatEffectStore.LoadAsync(directory), (await GarrisonBoardStore.LoadAsync(directory))!,
             EnemyRouteStore.Load(directory), GarrisonSpawnStore.Load(directory)!, new(operators, covenants))
-            { _summons = SummonCatalog.Load(directory), _prototypePicks = prototypePicks };
+            { _summons = SummonCatalog.Load(directory), _prototypePicks = prototypePicks,
+              _activation = covenants.GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.First().ActivateCount) };
     }
 
     public PlacementResult? Compute(PlacementInput input, CancellationToken cancel = default)
@@ -262,14 +266,22 @@ public sealed partial class PlacementAdapter
     private Dictionary<string, int> ResolveLayers(PlacementInput input, List<string> assumptions)
     {
         var layers = new Dictionary<string, int>();
-        if (input.CovenantBar is not { Length: > 0 }) assumptions.Add("盟约层数按 0 算");
+        if (input.CovenantBar is not { Length: > 0 })
+        {
+            if (input.ManualLayers.Count == 0) assumptions.Add("盟约层数按 0 算");
+        }
         else
         {
             foreach (var item in input.CovenantBar.Where(c => c.Layers is not null))
                 if (_ids.FirstOrDefault(p => p.Value == item.Id).Key is { } name) layers[name] = item.Layers!.Value;
-            int missing = input.CovenantBar.Count(c => c.Layers is null);
+            int missing = input.CovenantBar.Count(c => c.Layers is null && !input.ManualLayers.ContainsKey(c.Id));
             if (missing > 0) assumptions.Add($"{missing} 个盟约层数没读到，按 0 算");
         }
+        // 手动填的层数只补没读到的盟约（增补）。
+        int manual = 0;
+        foreach (var (id, value) in input.ManualLayers)
+            if (_ids.FirstOrDefault(p => p.Value == id).Key is { } name && layers.TryAdd(name, value)) manual++;
+        if (manual > 0) assumptions.Add($"{manual} 个盟约的层数是手动填的");
         return layers;
     }
 

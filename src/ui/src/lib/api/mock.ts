@@ -542,10 +542,13 @@ function board(): BoardView | null {
 }
 const placementListeners = new Set<(p: PlacementPlan | null) => void>()
 // ?dps 给一份假的 DPS 面板（增补）
+const dpsListeners = new Set<(d: DpsResult | null) => void>()
+const mockLayers: Record<string, number> = {}
+const pushDps = () => setTimeout(() => dpsListeners.forEach((cb) => cb(dps())), 150)
 const dps = (): DpsResult | null => {
   if (!location.search.includes('dps')) return null
   const split = (base: number, lineup: number, equipment: number) => ({ base, lineup, equipment, total: base + lineup + equipment })
-  const row = (operator: string, col: number, row: number, damage: '物理' | '法术' | '治疗', baseAtk: number, atk: number, aps: number, v: [number, number, number][], reach: string | null = null, owner: string | null = null) =>
+  const row = (operator: string, col: number, row: number, damage: '物理' | '法术' | '治疗' | '真实', baseAtk: number, atk: number, aps: number, v: [number, number, number][], reach: string | null = null, owner: string | null = null) =>
     ({ operator, cell: { zone: 'board' as const, col, row }, elite: false, damage, baseAtk, atk, attacksPerSecond: aps, reach, owner, vs: v.map((x) => split(...x)) })
   return {
     basedOn: '', computedAt: new Date().toISOString(),
@@ -555,14 +558,23 @@ const dps = (): DpsResult | null => {
       { id: 'armored', label: '高防（1000 防）', def: 1000, res: 10 },
       { id: 'resistant', label: '高法抗（50 抗）', def: 200, res: 50 },
     ],
-    operators: [
-      row('塔露拉', 3, 1, '法术', 743, 1589, 0.83, [[1149, 1084, 207], [1384, 1306, 249], [1245, 1176, 224], [692, 653, 125]]),
-      row('冻河', 2, 2, '法术', 664, 986, 0.48, [[771, 270, 0], [929, 325, 0], [836, 293, 0], [464, 163, 0]], '同时 2 个'),
-      row('机械师', 1, 1, '物理', 425, 561, 0.83, [[634, 142, 0], [709, 142, 0], [35, 7, 0], [542, 142, 0]]),
-      row('结构性原理', 1, 1, '物理', 492, 492, 0.67, [[269, 0, 0], [328, 0, 0], [16, 0, 0], [195, 0, 0]], null, '机械师'),
-      row('乌啾', 4, 0, '治疗', 352, 523, 0.35, [[136, 48, 0], [136, 48, 0], [136, 48, 0], [136, 48, 0]]),
-    ],
+    // 按 mock 棋盘上的人生成：名字算出固定的基数，精锐 ×1.2，每件装备 +15 %
+    operators: field.units
+      .filter((u) => u.zone === 'board' && u.operator)
+      .map((u) => {
+        const h = [...u.operator!].reduce((a, c) => a + c.charCodeAt(0), 0)
+        const kind = (['物理', '法术', '物理', '治疗'] as const)[h % 4]
+        const base = (300 + (h % 900)) * (u.elite ? 1.2 : 1)
+        const eq = (u.equipment?.length ?? 0) * 0.15
+        const v = (mul: number) => [Math.round(base * mul), Math.round(base * mul * 0.3), Math.round(base * mul * 1.3 * eq)] as [number, number, number]
+        return row(u.operator!, u.col, u.row, kind, Math.round(base / 2), Math.round(base / 1.6), 0.8, kind === '治疗' ? [v(1), v(1), v(1), v(1)] : [v(0.8), v(1), kind === '物理' ? v(0.2) : v(0.9), kind === '法术' ? v(0.5) : v(0.85)])
+      }),
     assumptions: ['盟约层数按 0 算', 'DPS 是对单个目标的理论值，技能按整场平均摊入，不算暴击以外的随机'],
+    layers: [
+      { id: 'preci', name: '精准', layers: mockLayers.preci ?? 0, source: mockLayers.preci !== undefined ? 'manual' : 'none', count: 3, activateAt: 2, active: true },
+      { id: 'arcane', name: '奥术', layers: 271, source: 'read', count: 2, activateAt: 2, active: true },
+      { id: 'stead', name: '坚守', layers: mockLayers.stead ?? 0, source: mockLayers.stead !== undefined ? 'manual' : 'none', count: 1, activateAt: 2, active: false },
+    ],
   }
 }
 const placement = (): PlacementPlan | null => {
@@ -688,9 +700,22 @@ export const mockApi: Api = {
   clearCollections: async () => {
     collections = collections.filter((c) => c.ongoing).map((c) => ({ ...c, rounds: 0, frames: 0, answers: 0, bytes: 0 }))
   },
+  setCovenantLayers: (id, layers) => {
+    if (layers === null) delete mockLayers[id]
+    else mockLayers[id] = layers
+    pushDps()
+    return wait(undefined, 0)
+  },
+  setFieldEquipment: (cell, equipment) => {
+    field = { ...field, updatedAt: new Date().toISOString(), units: field.units.map((u) => (u.zone === cell.zone && u.col === cell.col && u.row === cell.row ? { ...u, equipment } : u)) }
+    fieldListeners.forEach((cb) => cb(structuredClone(field)))
+    pushDps()
+    return wait(field, 0)
+  },
   setFieldElite: (cell, elite) => {
     field = { ...field, updatedAt: new Date().toISOString(), units: field.units.map((u) => (u.zone === cell.zone && u.col === cell.col && u.row === cell.row ? { ...u, elite } : u)) }
     fieldListeners.forEach((cb) => cb(structuredClone(field)))
+    pushDps()
     return wait(field, 0)
   },
   setFieldOperator: (cell, operator) => {
@@ -713,8 +738,12 @@ export const mockApi: Api = {
   placement: () => wait(placement(), 0),
   dps: () => wait(dps(), 0),
   onDps: (cb) => {
+    dpsListeners.add(cb)
     const t = setTimeout(() => cb(dps()), 400)
-    return () => clearTimeout(t)
+    return () => {
+      clearTimeout(t)
+      dpsListeners.delete(cb)
+    }
   },
   onBoard: (cb) => {
     boardListeners.add(cb)

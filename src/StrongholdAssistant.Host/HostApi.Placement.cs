@@ -1,4 +1,4 @@
-// 2026-11-30：抽出 BuildPlacementInput，供 DPS 面板复用；见 NOTICE。
+// 2026-11-30：抽出 BuildPlacementInput 供 DPS 复用，并带上手动填的盟约层数；见 NOTICE。
 using System.Text.Json;
 using ASPAssistant.Core.Placement;
 
@@ -133,6 +133,7 @@ public sealed partial class HostApi
             bar, match.StrategyId, ReadRoster(), Settings.OperatorDefaults.ToDictionary(p => p.Key, p => p.Value.Skill), Settings.PlacementGoal)
         {
             Modules = Settings.OperatorDefaults.ToDictionary(p => p.Key, p => p.Value.Module),
+            ManualLayers = ManualLayers(),
         };
     }
 

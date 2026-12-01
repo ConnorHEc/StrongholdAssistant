@@ -58,6 +58,8 @@ export const bridgeApi: Api = {
   field: call('field'),
   setFieldOperator: call('setFieldOperator'),
   setFieldElite: call('setFieldElite'),
+  setFieldEquipment: call('setFieldEquipment'),
+  setCovenantLayers: call('setCovenantLayers'),
   recognizeField: call('recognizeField'),
   confirmField: call('confirmField'),
   collections: call('collections'),
