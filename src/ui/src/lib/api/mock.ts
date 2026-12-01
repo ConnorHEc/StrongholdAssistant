@@ -1,6 +1,6 @@
 // 原型用的假后端：数据取自参考项目的当期数据表，本局信息仿照 TestData/info-ingame-1920x1080.png。
 // 禁用推算是粗略的假实现，只为让界面能走通；真实逻辑在参考项目的 BanScreenAnalyzer。
-import type { Api, BanGroup, ControlJob, ControlMode, GameAction, BoardView, Catalog, CollectionMatch, CovenantGoal, Economy, EmulatorInstance, FieldState, PlacementPlan, Income, Lineup, MatchInfo, MatchRecord, Roster, RosterOperator, RosterScanStatus, RoundEnemies, RoundEnemy, RoundEnemyOptions, ScanStatus, Session, StrategyAdvice, AdaptAdvice, Settings, UpdateStatus } from './types'
+import type { Api, BanGroup, ControlJob, ControlMode, GameAction, BoardView, Catalog, CollectionMatch, CovenantGoal, Economy, EmulatorInstance, FieldState, PlacementPlan, DpsResult, Income, Lineup, MatchInfo, MatchRecord, Roster, RosterOperator, RosterScanStatus, RoundEnemies, RoundEnemy, RoundEnemyOptions, ScanStatus, Session, StrategyAdvice, AdaptAdvice, Settings, UpdateStatus } from './types'
 import raw from '../mock/catalog.json'
 import boardData from '../mock/board.json'
 import bossBoards from '../mock/boss-boards.json'
@@ -540,6 +540,30 @@ function board(): BoardView | null {
   return { mapId: field.mapId!, round: boss ? 14 : 6, bossRound: boss, solo: location.search.includes('solo'), walkable: m.walkable, cells: m.cells ?? null, bossWalkable: m.bossWalkable, routes: lv.routes, bossSpots: lv.bossSpots, side: boss ? side : null }
 }
 const placementListeners = new Set<(p: PlacementPlan | null) => void>()
+// ?dps 给一份假的 DPS 面板（增补）
+const dps = (): DpsResult | null => {
+  if (!location.search.includes('dps')) return null
+  const split = (base: number, lineup: number, equipment: number) => ({ base, lineup, equipment, total: base + lineup + equipment })
+  const row = (operator: string, col: number, row: number, damage: '物理' | '法术' | '治疗', baseAtk: number, atk: number, aps: number, v: [number, number, number][], reach: string | null = null, owner: string | null = null) =>
+    ({ operator, cell: { zone: 'board' as const, col, row }, elite: false, damage, baseAtk, atk, attacksPerSecond: aps, reach, owner, vs: v.map((x) => split(...x)) })
+  return {
+    basedOn: '', computedAt: new Date().toISOString(),
+    targets: [
+      { id: 'round', label: '本回合敌人均值（312 防 18 抗）', def: 312, res: 18 },
+      { id: 'dummy', label: '木桩（0 防 0 抗）', def: 0, res: 0 },
+      { id: 'armored', label: '高防（1000 防）', def: 1000, res: 10 },
+      { id: 'resistant', label: '高法抗（50 抗）', def: 200, res: 50 },
+    ],
+    operators: [
+      row('塔露拉', 3, 1, '法术', 743, 1589, 0.83, [[1149, 1084, 207], [1384, 1306, 249], [1245, 1176, 224], [692, 653, 125]]),
+      row('冻河', 2, 2, '法术', 664, 986, 0.48, [[771, 270, 0], [929, 325, 0], [836, 293, 0], [464, 163, 0]], '同时 2 个'),
+      row('机械师', 1, 1, '物理', 425, 561, 0.83, [[634, 142, 0], [709, 142, 0], [35, 7, 0], [542, 142, 0]]),
+      row('结构性原理', 1, 1, '物理', 492, 492, 0.67, [[269, 0, 0], [328, 0, 0], [16, 0, 0], [195, 0, 0]], null, '机械师'),
+      row('乌啾', 4, 0, '治疗', 352, 523, 0.35, [[136, 48, 0], [136, 48, 0], [136, 48, 0], [136, 48, 0]]),
+    ],
+    assumptions: ['盟约层数按 0 算', 'DPS 是对单个目标的理论值，技能按整场平均摊入，不算暴击以外的随机'],
+  }
+}
 const placement = (): PlacementPlan | null => {
   if (!location.search.includes('placement')) return null
   const at = (zone: 'bench' | 'board', col: number, row: number) => ({ zone, col, row })
@@ -681,6 +705,11 @@ export const mockApi: Api = {
   board: () => wait(board(), 0),
   bossBoard: (q) => wait(bossBoard(q), 0),
   placement: () => wait(placement(), 0),
+  dps: () => wait(dps(), 0),
+  onDps: (cb) => {
+    const t = setTimeout(() => cb(dps()), 400)
+    return () => clearTimeout(t)
+  },
   onBoard: (cb) => {
     boardListeners.add(cb)
     return () => boardListeners.delete(cb)

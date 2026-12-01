@@ -1,4 +1,5 @@
 // 转职判定改编自 CarlosDJY d3dc2f9 的 LineupEquipmentService（Apache-2.0）；改为读取本局各副本装备。
+// 2026-11-30：抽出候选池、策略与盟约层数解析，供 DPS 面板复用；见 NOTICE。
 using System.Text.Json;
 using ASPAssistant.Core.Models;
 using ASPAssistant.Core.Services;
@@ -29,7 +30,7 @@ public sealed record PlacementOutcome(double Enemies, double Leaked, PlacementSt
 public sealed record PlacementResult(string BasedOn, string ComputedAt, string Goal, PlacementMove[] Moves,
     int Guessed, FieldCell[] Skipped, PlacementOutcome? Recommended, PlacementOutcome? Current, string[] Assumptions);
 
-public sealed class PlacementAdapter
+public sealed partial class PlacementAdapter
 {
     public static PlacementOptions ProductBudget => new()
     {
@@ -92,11 +93,88 @@ public sealed class PlacementAdapter
         var field = input.Field;
         int count = field.Units.Count(u => u.Zone == "board");
         if (field.MapId is null || _board.Find(field.MapId) is not { } map || input.Round is not > 0 || count == 0) return null;
+        var assumptions = new List<string>();
+        var (pool, origins, potentials, skipped, guessed) = BuildPool(input, assumptions);
+        if (pool.Count == 0) return null;
+        var strategy = ResolveStrategy(input, assumptions);
+        if (input.Solo) assumptions.Add("单人模式的敌人加成没有数据，按联机标准算");
+        var layers = ResolveLayers(input, assumptions);
+        var streams = RoundStreams(input.Round.Value, input.Mode, input.Solo, input.EnemyTypes, input.BossId);
+        if (input.RoundEnemyNames is { Length: > 0 } names)
+        {
+            var available = streams.SelectMany(s => s.Spawns).Select(e => e.Profile.Name).ToHashSet();
+            var ignored = names.Where(n => !available.Contains(n)).Distinct().ToArray();
+            if (ignored.Length > 0) assumptions.Add($"{string.Join("、", ignored)} 不在本回合怪组里，没算进模拟");
+            var included = names.Where(available.Contains).ToArray();
+            if (included.Length > 0)
+            {
+                var matching = streams.Where(s => included.All(n => s.Spawns.Any(e => e.Profile.Name == n))).ToArray();
+                if (matching.Length > 0) streams = matching;
+                else assumptions.Add("本回合敌人名单没匹配到怪组，按本局敌人类型算");
+            }
+        }
+        // 两种摆法使用同一批怪组，输出保持真实强度。
+        // 模式未识别时沿用产品 BoardRouteStore 的单人默认模式。
+        var routeMode = input.Mode ?? (input.Solo ? "mode_single_20" : null);
+        var routes = _routes.Find(map.Id, input.Round.Value, routeMode, input.BossId);
+        if (routes is null) assumptions.Add("本回合路线没查到，按地图基础路线算");
+        var current = origins.Where(p => p.Value.Zone == "board").ToDictionary(p => p.Key,
+            p => (Cell: new BoardCell(p.Value.Col, p.Value.Row), Facing: Facing.Right));
+        assumptions.Add("现在的朝向按最好的算");
+        // TODO(design): 候选总数不足原上场人数时，先算可用的人；确认是否应整次不推荐。
+        if (pool.Count < count) assumptions.Add("有场上干员没认出或缺少计算资料，上场人数按可计算人数算");
+        var options = ProductBudget with
+        {
+            FieldCount = count, Mode = input.Goal switch { "leak" => PlacementMode.Combat, "layers" => PlacementMode.Stacking, _ => PlacementMode.Balanced },
+            Round = input.Round, TotalRounds = _routes.RoundCount(routeMode), Routes = routes,
+            Streams = streams, CovenantLayers = layers, Potentials = potentials, Potential = 0, Start = current,
+            Strategy = strategy,
+            OccupiedCells = (field.Summons ?? []).Where(s => s.Zone == "board")
+                .Select(s => new BoardCell(s.Col, s.Row)).ToHashSet(),
+            FixedSummonNames = (field.Summons ?? []).Where(s => s.Zone == "board").Select(s => s.Name).ToHashSet(),
+            FixedSummons = (field.Summons ?? []).Where(s => s.Zone == "board")
+                .OrderBy(s => s.Row).ThenBy(s => s.Col)
+                .Select(s => (Summon: s, Definition: _summons.FirstOrDefault(d => d.Name == s.Name)))
+                .Where(p => p.Definition is not null).Select(p => {
+                    var d = p.Definition!;
+                    // TODO(design): 动态阻挡缺少实例状态字段；暂用基础值，狼影数量和流形复制对象需另定协议。
+                    return new SimUnit($"summon:{p.Summon.Col},{p.Summon.Row}", new(p.Summon.Col, p.Summon.Row), [],
+                        d.BaseBlock > 0, d.BaseBlock, false, 0, 1, false, d.Hp, d.Defense, false) { Res = d.Resistance, FixedSummonName = d.Name };
+                }).ToArray(),
+        };
+        cancel.ThrowIfCancellationRequested();
+        var recommended = _planner.Plan(map, pool, options, cancel);
+        cancel.ThrowIfCancellationRequested();
+        var now = _planner.Evaluate(map, pool, current, options with { StreamFactor = recommended.StreamFactor },
+            optimiseFacing: true, cancel: cancel);
+        cancel.ThrowIfCancellationRequested();
+        var placed = recommended.Placed.ToDictionary(p => p.Key);
+        var occupiedBench = field.Units.Where(u => u.Zone == "bench" && !origins.Any(p => p.Value == u && placed.ContainsKey(p.Key)))
+            .Select(u => u.Col).ToHashSet();
+        occupiedBench.UnionWith((field.Summons ?? []).Where(s => s.Zone == "bench").Select(s => s.Col));
+        var moves = pool.Select(c =>
+        {
+            var from = origins[c.Key].Cell;
+            if (placed.TryGetValue(c.Key, out var to))
+                return new PlacementMove(c.Name, from, new("board", to.Cell.Col, to.Cell.Row), to.Facing.ToString().ToLowerInvariant());
+            if (from.Zone == "bench") return new PlacementMove(c.Name, from, from, null);
+            int col = Enumerable.Range(1, 10).First(c => !occupiedBench.Contains(c));
+            occupiedBench.Add(col);
+            return new PlacementMove(c.Name, from, new("bench", col, 0), null);
+        }).ToArray();
+        return new(field.UpdatedAt, DateTimeOffset.UtcNow.ToString("O"), input.Goal, moves, guessed,
+            skipped.ToArray(), Outcome(recommended), Outcome(now), assumptions.ToArray());
+    }
+
+    // 站位推荐与 DPS 面板共用的候选池：同一份技能、模组、装备、潜能解析。
+    private (List<PlacementCandidate> Pool, Dictionary<string, PlacementUnit> Origins, Dictionary<string, int> Potentials,
+        List<FieldCell> Skipped, int Guessed) BuildPool(PlacementInput input, List<string> assumptions)
+    {
+        var field = input.Field;
         var pool = new List<PlacementCandidate>();
         var origins = new Dictionary<string, PlacementUnit>();
         var potentials = new Dictionary<string, int>();
         var skipped = new List<FieldCell>();
-        var assumptions = new List<string>();
         int guessed = 0, missingPotential = 0, defaultSkill = 0;
         var ignoredEquipment = new List<string>();
         bool missingElite = false, missingEquipment = false, missingEquipmentQuality = false;
@@ -163,7 +241,6 @@ public sealed class PlacementAdapter
             potentials[candidate.Key] = (roster?.Potential ?? 1) - 1;
             if (roster?.Potential is null) missingPotential++;
         }
-        if (pool.Count == 0) return null;
         assumptions.Add("按你的干员都练满估算（助手读不到精英化和等级）");
         if (missingElite) assumptions.Add("精锐按没有算");
         if (missingPotential > 0) assumptions.Add($"{missingPotential} 人潜能按 1 算（没读过我的干员）");
@@ -171,10 +248,19 @@ public sealed class PlacementAdapter
         if (missingEquipment) assumptions.Add("没读到的装备按没有算");
         if (missingEquipmentQuality) assumptions.Add("装备品质没读到，按普通算");
         if (ignoredEquipment.Count > 0) assumptions.Add($"{ignoredEquipment.Count} 件装备的效果没算：{string.Join("、", ignoredEquipment.Distinct())}");
+        return (pool, origins, potentials, skipped, guessed);
+    }
+
+    private StrategyEffect? ResolveStrategy(PlacementInput input, List<string> assumptions)
+    {
         var strategy = input.StrategyId is { } sid ? _effects.Strategies.GetValueOrDefault(sid) : null;
         if (input.StrategyId is not null && (strategy is null || strategy.Status == "unsupported"))
             assumptions.Add($"本局策略「{strategy?.Name ?? input.StrategyId}」的效果没算");
-        if (input.Solo) assumptions.Add("单人模式的敌人加成没有数据，按联机标准算");
+        return strategy;
+    }
+
+    private Dictionary<string, int> ResolveLayers(PlacementInput input, List<string> assumptions)
+    {
         var layers = new Dictionary<string, int>();
         if (input.CovenantBar is not { Length: > 0 }) assumptions.Add("盟约层数按 0 算");
         else
@@ -184,71 +270,7 @@ public sealed class PlacementAdapter
             int missing = input.CovenantBar.Count(c => c.Layers is null);
             if (missing > 0) assumptions.Add($"{missing} 个盟约层数没读到，按 0 算");
         }
-        var streams = RoundStreams(input.Round.Value, input.Mode, input.Solo, input.EnemyTypes, input.BossId);
-        if (input.RoundEnemyNames is { Length: > 0 } names)
-        {
-            var available = streams.SelectMany(s => s.Spawns).Select(e => e.Profile.Name).ToHashSet();
-            var ignored = names.Where(n => !available.Contains(n)).Distinct().ToArray();
-            if (ignored.Length > 0) assumptions.Add($"{string.Join("、", ignored)} 不在本回合怪组里，没算进模拟");
-            var included = names.Where(available.Contains).ToArray();
-            if (included.Length > 0)
-            {
-                var matching = streams.Where(s => included.All(n => s.Spawns.Any(e => e.Profile.Name == n))).ToArray();
-                if (matching.Length > 0) streams = matching;
-                else assumptions.Add("本回合敌人名单没匹配到怪组，按本局敌人类型算");
-            }
-        }
-        // 两种摆法使用同一批怪组，输出保持真实强度。
-        // 模式未识别时沿用产品 BoardRouteStore 的单人默认模式。
-        var routeMode = input.Mode ?? (input.Solo ? "mode_single_20" : null);
-        var routes = _routes.Find(map.Id, input.Round.Value, routeMode, input.BossId);
-        if (routes is null) assumptions.Add("本回合路线没查到，按地图基础路线算");
-        var current = origins.Where(p => p.Value.Zone == "board").ToDictionary(p => p.Key,
-            p => (Cell: new BoardCell(p.Value.Col, p.Value.Row), Facing: Facing.Right));
-        assumptions.Add("现在的朝向按最好的算");
-        // TODO(design): 候选总数不足原上场人数时，先算可用的人；确认是否应整次不推荐。
-        if (pool.Count < count) assumptions.Add("有场上干员没认出或缺少计算资料，上场人数按可计算人数算");
-        var options = ProductBudget with
-        {
-            FieldCount = count, Mode = input.Goal switch { "leak" => PlacementMode.Combat, "layers" => PlacementMode.Stacking, _ => PlacementMode.Balanced },
-            Round = input.Round, TotalRounds = _routes.RoundCount(routeMode), Routes = routes,
-            Streams = streams, CovenantLayers = layers, Potentials = potentials, Potential = 0, Start = current,
-            Strategy = strategy,
-            OccupiedCells = (field.Summons ?? []).Where(s => s.Zone == "board")
-                .Select(s => new BoardCell(s.Col, s.Row)).ToHashSet(),
-            FixedSummonNames = (field.Summons ?? []).Where(s => s.Zone == "board").Select(s => s.Name).ToHashSet(),
-            FixedSummons = (field.Summons ?? []).Where(s => s.Zone == "board")
-                .OrderBy(s => s.Row).ThenBy(s => s.Col)
-                .Select(s => (Summon: s, Definition: _summons.FirstOrDefault(d => d.Name == s.Name)))
-                .Where(p => p.Definition is not null).Select(p => {
-                    var d = p.Definition!;
-                    // TODO(design): 动态阻挡缺少实例状态字段；暂用基础值，狼影数量和流形复制对象需另定协议。
-                    return new SimUnit($"summon:{p.Summon.Col},{p.Summon.Row}", new(p.Summon.Col, p.Summon.Row), [],
-                        d.BaseBlock > 0, d.BaseBlock, false, 0, 1, false, d.Hp, d.Defense, false) { Res = d.Resistance, FixedSummonName = d.Name };
-                }).ToArray(),
-        };
-        cancel.ThrowIfCancellationRequested();
-        var recommended = _planner.Plan(map, pool, options, cancel);
-        cancel.ThrowIfCancellationRequested();
-        var now = _planner.Evaluate(map, pool, current, options with { StreamFactor = recommended.StreamFactor },
-            optimiseFacing: true, cancel: cancel);
-        cancel.ThrowIfCancellationRequested();
-        var placed = recommended.Placed.ToDictionary(p => p.Key);
-        var occupiedBench = field.Units.Where(u => u.Zone == "bench" && !origins.Any(p => p.Value == u && placed.ContainsKey(p.Key)))
-            .Select(u => u.Col).ToHashSet();
-        occupiedBench.UnionWith((field.Summons ?? []).Where(s => s.Zone == "bench").Select(s => s.Col));
-        var moves = pool.Select(c =>
-        {
-            var from = origins[c.Key].Cell;
-            if (placed.TryGetValue(c.Key, out var to))
-                return new PlacementMove(c.Name, from, new("board", to.Cell.Col, to.Cell.Row), to.Facing.ToString().ToLowerInvariant());
-            if (from.Zone == "bench") return new PlacementMove(c.Name, from, from, null);
-            int col = Enumerable.Range(1, 10).First(c => !occupiedBench.Contains(c));
-            occupiedBench.Add(col);
-            return new PlacementMove(c.Name, from, new("bench", col, 0), null);
-        }).ToArray();
-        return new(field.UpdatedAt, DateTimeOffset.UtcNow.ToString("O"), input.Goal, moves, guessed,
-            skipped.ToArray(), Outcome(recommended), Outcome(now), assumptions.ToArray());
+        return layers;
     }
 
     private PlacementOutcome? Outcome(PlacementPlan plan)

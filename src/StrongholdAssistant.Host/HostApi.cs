@@ -1,3 +1,4 @@
+// 2026-11-30：注册 DPS 面板（dps）；见 NOTICE。
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -161,6 +162,7 @@ public sealed partial class HostApi
         api.StartupWorkbench = api.SettingsStore.StartInWorkbench();
         await api.RefreshTrackingAsync();
         await api.InitializePlacementAsync(dataDirectory);
+        api.InitializeDps();
         return api;
     }
 
@@ -529,6 +531,7 @@ public sealed partial class HostApi
             case "runPlacement": return RunActions(PlacementMoves(Placement, Field), args.Length > 0 ? args[0].GetString() : null);
             case "recognizeField": return await RecognizeFieldAsync();
             case "placement": return Placement;
+            case "dps": return Dps;
             case "board": return Board();
             case "bossBoard": return BossBoard(Read<BossBoardQuery>(0));
             case "setFieldOperator": return SetFieldOperator(Read<FieldCell>(0), Read<string?>(1));

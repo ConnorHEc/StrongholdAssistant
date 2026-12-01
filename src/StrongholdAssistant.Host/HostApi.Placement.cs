@@ -1,3 +1,4 @@
+// 2026-11-30：抽出 BuildPlacementInput，供 DPS 面板复用；见 NOTICE。
 using System.Text.Json;
 using ASPAssistant.Core.Placement;
 
@@ -60,19 +61,8 @@ public sealed partial class HostApi
             ResetPlacement(force: force);
             return;
         }
-        // 按协议读可选字段；168/171 的宿主实现合入后自动带入，不在这里补识别。
-        var snapshot = JsonSerializer.SerializeToElement(field, JsonOptions).Deserialize<PlacementField>(JsonOptions)!;
-        var match = Match;
-        var matchJson = JsonSerializer.SerializeToElement(match, JsonOptions);
-        var bar = matchJson.TryGetProperty("covenantBar", out var value) && value.ValueKind == JsonValueKind.Array
-            ? value.Deserialize<PlacementLayers[]>(JsonOptions) : null;
-        var input = new PlacementInput(snapshot, round!.Value, match.Mode?.Id, match.Solo,
-            match.BossId, match.EnemyTypes, match.RoundEnemies?.Round == round
-                ? match.RoundEnemies.Enemies.Select(e => e.Name).ToArray() : null,
-            bar, match.StrategyId, ReadRoster(), Settings.OperatorDefaults.ToDictionary(p => p.Key, p => p.Value.Skill), Settings.PlacementGoal)
-        {
-            Modules = Settings.OperatorDefaults.ToDictionary(p => p.Key, p => p.Value.Module),
-        };
+        var input = BuildPlacementInput(field, round!.Value);
+        var snapshot = input.Field;
         // sure 与 auto 对计算等价；来源、候选分数和事件时间不属于站位输入。
         var signatureField = snapshot with { UpdatedAt = "", Units = snapshot.Units
             .OrderBy(u => u.Zone).ThenBy(u => u.Row).ThenBy(u => u.Col)
@@ -126,6 +116,24 @@ public sealed partial class HostApi
                 }
             });
         }
+    }
+
+    // 站位推荐与 DPS 面板用同一份输入。
+    private PlacementInput BuildPlacementInput(ASPAssistant.Core.Models.FieldState field, int? round)
+    {
+        // 按协议读可选字段；168/171 的宿主实现合入后自动带入，不在这里补识别。
+        var snapshot = JsonSerializer.SerializeToElement(field, JsonOptions).Deserialize<PlacementField>(JsonOptions)!;
+        var match = Match;
+        var matchJson = JsonSerializer.SerializeToElement(match, JsonOptions);
+        var bar = matchJson.TryGetProperty("covenantBar", out var value) && value.ValueKind == JsonValueKind.Array
+            ? value.Deserialize<PlacementLayers[]>(JsonOptions) : null;
+        return new PlacementInput(snapshot, round, match.Mode?.Id, match.Solo,
+            match.BossId, match.EnemyTypes, match.RoundEnemies?.Round == round
+                ? match.RoundEnemies.Enemies.Select(e => e.Name).ToArray() : null,
+            bar, match.StrategyId, ReadRoster(), Settings.OperatorDefaults.ToDictionary(p => p.Key, p => p.Value.Skill), Settings.PlacementGoal)
+        {
+            Modules = Settings.OperatorDefaults.ToDictionary(p => p.Key, p => p.Value.Module),
+        };
     }
 
     private void PublishPlacement(PlacementResult? result, int generation, Action? published = null)

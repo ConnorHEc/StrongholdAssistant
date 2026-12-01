@@ -1485,6 +1485,52 @@ export interface PlacementPlan {
 /** 站位推荐的目标：leak 漏怪最少；balanced 平衡（默认）；layers 叠层最多 */
 export type PlacementGoal = 'leak' | 'balanced' | 'layers'
 
+/** DPS 面板的参照敌人（本回合敌人均值、木桩、高防、高法抗） */
+export interface DpsTarget {
+  id: 'round' | 'dummy' | 'armored' | 'resistant' | string
+  label: string
+  def: number
+  res: number
+}
+
+/** 对一个参照敌人的单体每秒伤害（治疗位为每秒治疗），按来源拆开：自身（面板、潜能、天赋、技能均摊）、阵容（盟约与层数、光环）、装备 */
+export interface DpsSplit {
+  base: number
+  lineup: number
+  equipment: number
+  total: number
+}
+
+export interface OperatorDps {
+  operator: string
+  cell: FieldCell
+  elite: boolean
+  damage: '物理' | '法术' | '真实' | '治疗'
+  /** 面板攻击力 → 带盟约、装备后的攻击力（都不含技能） */
+  baseAtk: number
+  atk: number
+  attacksPerSecond: number
+  /** 不止打一个时怎么打（「同时 3 个」「溅射」…）；单体为 null */
+  reach?: string | null
+  /** 和 DpsResult.targets 一一对应 */
+  vs: DpsSplit[]
+  /** 召唤物这一行的主人；干员本人为 null */
+  owner?: string | null
+}
+
+/**
+ * 场上干员的理论 DPS（增补）。场上、对局、我的干员变了时宿主约 0.15 秒后重算并推送；场上没人、没地图时为 null。
+ * 和站位推荐用同一套盟约、层数、装备、策略算法，只构造战斗单位、不跑模拟
+ */
+export interface DpsResult {
+  basedOn: string
+  computedAt: string
+  targets: DpsTarget[]
+  /** 按第一个参照敌人的总 DPS 从高到低 */
+  operators: OperatorDps[]
+  assumptions: string[]
+}
+
 /** 一种摆法的模拟结果（近似）：按真实强度 */
 export interface PlacementOutcome {
   /** 本回合总敌人数（各种可能的怪组按概率平均，保留一位小数） */
@@ -1623,6 +1669,8 @@ export interface Api {
   bossBoard(query: { bossId: string; mapId: string; solo: boolean; round: number }): Promise<BoardView | null>
   /** 站位推荐（任务 169 只定接口，还没接）：现在总是 null */
   placement(): Promise<PlacementPlan | null>
+  /** 场上干员 DPS（增补）；旧宿主没有这个接口 */
+  dps(): Promise<DpsResult | null>
   /** 立即识别当前画面的开局信息页；失败时以错误返回，错误文字直接给用户看 */
   rescan(): Promise<MatchInfo>
   /**
@@ -1845,6 +1893,7 @@ export interface Api {
   onBoard(cb: (b: BoardView | null) => void): () => void
   /** 后端推送：站位推荐变了（任务 169 只定接口，还没接，现在不推） */
   onPlacement(cb: (p: PlacementPlan | null) => void): () => void
+  onDps(cb: (d: DpsResult | null) => void): () => void
   /** 我的干员（任务 163）；没读过是 { readAt: null, operators: [], customSquad: [] } */
   roster(): Promise<Roster>
   /**
