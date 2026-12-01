@@ -57,8 +57,15 @@ public sealed partial class PlacementAdapter
     public DpsResult? ComputeDps(PlacementInput input)
     {
         var field = input.Field;
-        if (field.MapId is null || _board.Find(field.MapId) is not { } map) return null;
         var assumptions = new List<string>();
+        // 地图只影响阻挡格与射程覆盖，不影响伤害数值：认不出地图时按第一张地图算，照常出 DPS。
+        var map = field.MapId is { } mapId ? _board.Find(mapId) : null;
+        if (map is null)
+        {
+            if (_board.Maps.Count == 0) return null;
+            map = _board.Maps[0];
+            assumptions.Add("地图没认出来，按默认地图算（只影响阻挡判定，不影响伤害数值）");
+        }
         var (pool, origins, potentials, _, _) = BuildPool(input, assumptions);
         var onBoard = pool.Where(c => origins[c.Key].Zone == "board").ToList();
         if (onBoard.Count == 0) return null;

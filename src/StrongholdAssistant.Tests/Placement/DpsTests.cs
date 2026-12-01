@@ -192,6 +192,20 @@ public class DpsTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task UnknownMapStillGivesDps()
+    {
+        var (map, planner, adapter) = await Load();
+        var input = Input(map, planner, ["塔露拉", "Mon3tr", "机械师"]);
+        var known = adapter.ComputeDps(input)!;
+        var unknown = adapter.ComputeDps(input with { Field = input.Field with { MapId = null } });
+        Assert.NotNull(unknown);
+        Assert.Contains(unknown.Assumptions, a => a.StartsWith("地图没认出来"));
+        Assert.Equal(known.Operators.Length, unknown.Operators.Length);
+        // 伤害数值和地图无关。
+        Assert.Equal(known.Operators.Single(o => o.Operator == "塔露拉").Vs[1].Total, unknown.Operators.Single(o => o.Operator == "塔露拉").Vs[1].Total);
+    }
+
+    [Fact]
     public async Task EmptyBoardHasNoResult()
     {
         var (map, planner, adapter) = await Load();

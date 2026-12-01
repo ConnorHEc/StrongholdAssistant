@@ -36,12 +36,13 @@ public sealed partial class HostApi
             {
                 var field = Field;
                 if (field is null) summary = "没有场上状态";
-                else if (field.MapId is null) summary = "地图没认出来";
                 else if (!field.Units.Any(u => u.Zone == "board" && u.Operator is not null)) summary = "场上没认出人";
                 else
                 {
+                    // 地图认不出来也照算（按默认地图，只影响阻挡判定）。
                     result = _placementAdapter.ComputeDps(BuildPlacementInput(field, Match.Economy?.Round ?? field.Round));
-                    summary = result is null ? "算不了（地图没有计算资料或场上的人没有计算资料）" : DpsSummary(result);
+                    summary = (field.MapId is null ? "地图没认出来（按默认地图）；" : "")
+                        + (result is null ? "算不了（场上的人没有计算资料）" : DpsSummary(result));
                 }
             }
             catch (Exception e) when (e is not OutOfMemoryException)
